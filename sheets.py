@@ -62,6 +62,30 @@ def _ahora() -> str:
     return datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
 
 
+FALTA = "Falta por vender:"
+
+
+def leer_pendientes(notas) -> list[str] | None:
+    """Lee de las Notas la lista «Falta por vender: a, b, c». None si el artículo no es un lote con lista."""
+    for seg in str(notas or "").split(" | "):
+        seg = seg.strip()
+        if seg.lower().startswith(FALTA.lower()):
+            resto = seg.split(":", 1)[1].strip()
+            if resto.lower() in ("", "nada", "-"):
+                return []
+            return [x.strip() for x in resto.split(",") if x.strip()]
+    return None
+
+
+def poner_pendientes(notas, lista: list[str]) -> str:
+    """Escribe (o quita, si no queda nada) «Falta por vender: ...» al principio de las Notas."""
+    segs = [s.strip() for s in str(notas or "").split(" | ")
+            if s.strip() and not s.strip().lower().startswith(FALTA.lower())]
+    if lista:
+        segs.insert(0, f"{FALTA} " + ", ".join(x.replace(",", " ") for x in lista))
+    return " | ".join(segs)
+
+
 def _juntar(viejo, nuevo, sep=", ") -> str:
     viejo, nuevo = str(viejo or "").strip(), str(nuevo or "").strip()
     if not nuevo or nuevo in viejo.split(sep):
@@ -72,11 +96,15 @@ def _juntar(viejo, nuevo, sep=", ") -> str:
 # ---------- construcción de filas (sin tocar la hoja) ----------
 
 def fila_compra(op: dict, ref: int, texto: str, ts: str) -> dict:
+    notas = op.get("notas") or ""
+    contenido = [c for c in (op.get("contenido") or []) if str(c).strip()]
+    if len(contenido) >= 2:  # lote: se apunta todo lo que trae para ir tachando
+        notas = poner_pendientes(notas, contenido)
     return {
         "ID": uuid.uuid4().hex[:8], "Ref": ref, "Estado": EN_STOCK, "Artículo": op["articulo"],
         "Fecha compra": op["fecha"], "Plataforma compra": op["plataforma"], "Precio compra": op["precio"],
         "Fecha venta": "", "Plataforma venta": "", "Precio venta": "", "Beneficio": "",
-        "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
+        "Notas": notas, "Registrado": ts, "Actualizado": ts, "Textos": texto,
     }
 
 
@@ -94,13 +122,21 @@ def sumar_venta(fila: dict, op: dict, texto: str, ts: str) -> dict:
     """Devuelve la fila de la compra con la venta añadida (acumula si ya tenía ventas)."""
     f = dict(fila)
     venta = round(_num(f.get("Precio venta")) + op["precio"], 2)
+    notas = _juntar(f.get("Notas"), op.get("notas"), " | ")
+    if op.get("quedan") is not None:  # lote con lista: se tacha lo vendido
+        estado = PARCIAL if op["quedan"] else VENDIDO
+        if op.get("vendidos_lote"):
+            notas = _juntar(notas, f"Vendido {op['fecha']}: {', '.join(op['vendidos_lote'])} ({op['precio']:g} €)", " | ")
+        notas = poner_pendientes(notas, op["quedan"])
+    else:
+        estado = PARCIAL if op.get("parcial") else VENDIDO
     f.update({
-        "Estado": PARCIAL if op.get("parcial") else VENDIDO,
+        "Estado": estado,
         "Fecha venta": max(str(f.get("Fecha venta") or ""), op["fecha"]),
         "Plataforma venta": _juntar(f.get("Plataforma venta"), op["plataforma"]),
         "Precio venta": venta,
         "Beneficio": round(venta - _num(f.get("Precio compra")), 2),
-        "Notas": _juntar(f.get("Notas"), op.get("notas"), " | "),
+        "Notas": notas,
         "Actualizado": ts, "Textos": _juntar(f.get("Textos"), texto, " | "),
     })
     return f
@@ -291,6 +327,7 @@ def _item(f: dict) -> dict:
         "ingresos": round(_num(f.get("Precio venta")), 2) if con_ventas else 0.0,
         "beneficio": round(_num(f.get("Beneficio")), 2) if con_ventas else None,
         "fecha_venta": str(f.get("Fecha venta", "")),
+        "pendientes": leer_pendientes(f.get("Notas")),
     }
 
 

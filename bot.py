@@ -62,6 +62,7 @@ def texto_stock(items: dict) -> str:
     stock = sorted((it for it in items.values() if not it["vendido"]), key=lambda it: it["ref"])
     return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['plataforma']}, {it['fecha']}, coste {it['coste']} €"
                      + (f"; venta parcial, ya recuperado {it['ingresos']} €" if it["parcial"] else "") + ")"
+                     + (f" · falta por vender: {', '.join(it['pendientes'])}" if it.get("pendientes") else "")
                      for it in stock[-150:])
 
 
@@ -85,6 +86,12 @@ def describir(op: dict, items: dict | None = None, ref_compra: int | None = None
              f"   {html.escape(op['articulo'])} — <b>{eur(op['precio'])}</b>")
     if op.get("notas"):
         linea += f"\n   📝 {html.escape(op['notas'])}"
+    if op["tipo"] == "compra" and len(op.get("contenido") or []) >= 2:
+        linea += f"\n   🧩 Lote: {html.escape(', '.join(op['contenido']))}"
+    if op.get("quedan") is not None and items is not None:
+        vend = op.get("vendidos_lote") or []
+        linea += f"\n   🧩 Vendes: <b>{html.escape(', '.join(vend)) if vend else '— (márcalo abajo)'}</b>"
+        linea += f"\n   📦 Falta por vender: {html.escape(', '.join(op['quedan'])) if op['quedan'] else 'nada'}"
     if op["tipo"] == "venta" and items is not None:
         it = items.get(op.get("ref")) if op.get("ref") else None
         if it:
@@ -107,7 +114,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🛒 Cada <b>compra</b> recibe un número (#1, #2…).\n"
         "💰 Al <b>vender</b>, di el número (<i>«he vendido la 7 por 230 en Vinted»</i>) "
         "o descríbela y te pregunto cuál es. Te digo el beneficio de ese artículo.\n"
-        "🟡 Si vendes parte de un lote, dilo: <i>«vendo la Switch de la 7, me quedan los juegos»</i>.\n\n"
+        "🧩 Si compras un lote, di lo que trae (<i>«Switch con Mario Kart, Zelda y 4 juegos más»</i>). "
+        "Al vender parte, marcas lo vendido y en Notas queda lo que falta.\n\n"
         "Comandos:\n"
         "/stock — lo que tienes sin vender\n"
         "/beneficios — beneficio de cada artículo vendido este mes (o <code>/beneficios 2026</code>, <code>/beneficios todo</code>)\n"
@@ -153,6 +161,7 @@ async def cmd_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lineas = [f"<b>#{it['ref']}</b> {html.escape(it['articulo'])} · {eur(it['coste'])} · "
               f"{it['plataforma']} · {it['fecha']}"
               + (f"\n   🟡 venta parcial: ya recuperado {eur(it['ingresos'])}" if it["parcial"] else "")
+              + (f"\n   📦 falta por vender: {html.escape(', '.join(it['pendientes']))}" if it.get("pendientes") else "")
               for it in stock]
     total = sum(max(0.0, it["coste"] - it["ingresos"]) for it in stock)
     texto = f"📦 <b>Stock ({len(stock)} artículos, {eur(total)} por recuperar)</b>\n\n" + "\n".join(lineas)
@@ -226,10 +235,35 @@ async def guardar_y_contar(context, pendiente: dict) -> str:
             if it:
                 b += (f"\n   ↪️ Apuntada en la fila de la compra <b>#{it['ref']}</b> (coste {eur(it['coste'])})"
                       + linea_lote(it, it["parcial"], it["ingresos"]))
+                if op.get("quedan") is not None:
+                    b += (f"\n   📦 Falta por vender: <b>{html.escape(', '.join(op['quedan']))}</b>" if op["quedan"]
+                          else "\n   🎉 Lote vendido entero")
             else:
                 b += "\n   ↪️ Venta sin compra asociada (fila nueva)"
             bloques.append(b)
     return pendiente["cabecera"] + "✅ <b>Guardado</b>\n\n" + "\n\n".join(bloques) + "\n\n/deshacer si me he equivocado"
+
+
+def preparar_lote(op: dict, pendientes: list[str]) -> None:
+    """Decide qué cosas del lote se venden (según la IA, la primera vez) y calcula lo que queda."""
+    if "sel" not in op:
+        sel = set()
+        for nombre in op.get("vendidos") or []:
+            exacto = [j for j, p in enumerate(pendientes) if p.lower() == nombre.lower() and j not in sel]
+            if exacto:
+                sel.add(exacto[0])
+                continue
+            pal = _palabras(nombre)
+            puntos = [(len(pal & _palabras(p)), j) for j, p in enumerate(pendientes) if j not in sel]
+            mejor = max(puntos, default=(0, None))
+            if mejor[0] > 0:
+                sel.add(mejor[1])
+        if not op.get("vendidos") and not op.get("parcial"):
+            sel = set(range(len(pendientes)))  # «he vendido la 7» sin más: todo lo que quedaba
+        op["sel"] = sorted(sel)
+    op["vendidos_lote"] = [p for j, p in enumerate(pendientes) if j in op["sel"]]
+    op["quedan"] = [p for j, p in enumerate(pendientes) if j not in op["sel"]]
+    op["parcial"] = bool(op["quedan"])
 
 
 async def siguiente_paso(context, clave: str, responder):
@@ -253,6 +287,14 @@ async def siguiente_paso(context, clave: str, responder):
         sin_resolver["sin_ref"] = True
         return await siguiente_paso(context, clave, responder)
 
+    for o in ops:  # lotes con lista: qué se vende y qué queda
+        it = items.get(o.get("ref")) if o["tipo"] == "venta" and o.get("ref") else None
+        if it and it.get("pendientes"):
+            preparar_lote(o, it["pendientes"])
+        else:
+            o.pop("quedan", None)
+            o.pop("vendidos_lote", None)
+
     if AUTO_GUARDAR:
         context.user_data["pendientes"].pop(clave, None)
         await responder(await guardar_y_contar(context, pendiente), None)
@@ -264,11 +306,20 @@ async def siguiente_paso(context, clave: str, responder):
         InlineKeyboardButton("✅ Guardar", callback_data=f"ok:{clave}"),
         InlineKeyboardButton("❌ Cancelar", callback_data=f"no:{clave}"),
     ]]
-    for i, o in enumerate(ops):  # permite corregir si el lote queda a medias o se cierra
-        if o["tipo"] == "venta" and o.get("ref"):
+    for i, o in enumerate(ops):
+        if o.get("quedan") is not None:  # lote con lista: un botón por cosa para marcar/desmarcar
+            pend = items[o["ref"]]["pendientes"]
+            botones_lote = [InlineKeyboardButton(("✅ " if j in o["sel"] else "⬜ ") + p[:28],
+                                                 callback_data=f"c:{clave}:{i}:{j}") for j, p in enumerate(pend)]
+            filas += [botones_lote[k:k + 2] for k in range(0, len(botones_lote), 2)]
+            if not o["sel"]:
+                aviso += "\n\n👇 Marca abajo lo que has vendido de este lote."
+            continue
+        if o["tipo"] == "venta" and o.get("ref"):  # permite corregir si el lote queda a medias o se cierra
             texto_boton = ("🔁 #{}: no, ya está todo vendido" if o.get("parcial")
                            else "🔁 #{}: queda algo por vender").format(o["ref"])
             filas.append([InlineKeyboardButton(texto_boton, callback_data=f"p:{clave}:{i}")])
+    filas.append(filas.pop(0))  # Guardar / Cancelar al final, debajo de lo que se puede marcar
     botones = InlineKeyboardMarkup(filas)
     await responder(pendiente["cabecera"] + resumen_ops + aviso + "\n\n¿Lo guardo?", botones)
 
@@ -304,11 +355,19 @@ async def on_voz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     archivo = await media.get_file()
     audio = bytes(await archivo.download_as_bytearray())
     nombre = "audio.ogg" if update.message.voice else (getattr(media, "file_name", None) or "audio.mp3")
-    texto = await ai.transcribir(audio, nombre)
+    try:
+        items = await asyncio.to_thread(sheets.inventario)
+        nombres = [it["articulo"] for it in sorted(items.values(), key=lambda it: -it["ref"])
+                   if not it["vendido"]][:30]
+    except Exception:  # noqa: BLE001  (si falla la hoja, se transcribe igual)
+        nombres = []
+    texto = await ai.transcribir(audio, nombre, nombres)
     if not texto:
         await update.message.reply_text("No he entendido el audio, ¿lo repites?")
         return
-    await procesar(update, context, texto, cabecera=f"🎙️ <i>{html.escape(texto)}</i>\n\n")
+    cabecera = (f"🎙️ <code>{html.escape(texto)}</code>\n"
+                f"<i>¿Lo he oído mal? Toca el texto para copiarlo, corrígelo y mándamelo escrito.</i>\n\n")
+    await procesar(update, context, texto, cabecera=cabecera)
 
 
 async def on_texto(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -348,6 +407,14 @@ async def on_boton(update: Update, context: ContextTypes.DEFAULT_TYPE):
             op["ref"] = ref
         else:
             op["sin_ref"] = True
+        await q.answer()
+        await siguiente_paso(context, clave, responder)
+        return
+
+    if accion == "c":
+        op = pendiente["ops"][int(partes[2])]
+        j = int(partes[3])
+        op["sel"] = sorted(set(op.get("sel", [])) ^ {j})
         await q.answer()
         await siguiente_paso(context, clave, responder)
         return

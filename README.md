@@ -14,6 +14,7 @@ También acepta mensajes de texto.
 - Cada **compra** recibe un número: **#1, #2, #3…** El bot te lo dice al guardarla.
 - Al **vender**, di el número: *«He vendido la 7 en Vinted por 230»*.
   Si no lo dices, el bot busca en tu stock lo que se parece y te deja elegir con botones.
+- **Lotes con varias cosas:** al comprar, di lo que trae (*«Switch con Mario Kart, Zelda y 4 juegos más por 250»*; si no dices nombres, salen «Juego 1, Juego 2…»). En **Notas** queda *«Falta por vender: …»*. Al vender parte (*«he vendido la 7, la Switch con 2 juegos, por 150»*), el bot te enseña la lista con botones ✅/⬜ para marcar lo vendido, y actualiza Notas con lo que queda y un historial (*«Vendido 2026-10-09: … (150 €)»*). Cuando no queda nada, el lote pasa a «vendido». También puedes escribir a mano en Notas *«Falta por vender: a, b, c»* en un artículo antiguo y el bot lo usará.
 - La venta **no crea una fila nueva**: se apunta en la fila de esa compra (fecha, plataforma y precio de venta, beneficio), que pasa a «vendido».
 - El bot te dice el **beneficio de ese artículo**: precio de venta − precio de compra.
 - Si vendes algo que nunca apuntaste como compra, se crea una fila «venta sin compra».
@@ -113,4 +114,7 @@ Puedes corregir a mano cualquier celda (si cambias un precio, ajusta también el
 
 ## Ajustes opcionales
 - `AUTO_CONFIRM=true`: guarda sin preguntar; si se equivoca, usas `/deshacer`.
-- `LLM_MODEL` / `TRANSCRIBE_MODEL`: para cambiar de modelo (por ejemplo `gpt-4o-mini-transcribe` para transcribir).
+- `TRANSCRIBE_MODEL`: modelo que pasa el audio a texto. Por defecto `gpt-4o-transcribe` (el que mejor entiende el español); si tu cuenta no lo tiene, el bot usa `whisper-1` solo.
+- `VOCABULARIO`: palabras que dices mucho y que el bot oye mal (marcas, juegos, modelos…), separadas por comas. Ejemplo: `Pokémon Escarlata, Zelda Tears of the Kingdom, Steam Deck`. El bot ya conoce Wallapop, Vinted, Switch, PS5… y los nombres de lo que tienes en stock.
+- `LLM_MODEL`: modelo que saca los datos del texto (por defecto `gpt-4o-mini`; si no encuentra nada, reintenta con `gpt-4o`).
+- Si el bot oye mal un audio, toca la transcripción en el mensaje para copiarla, corrígela y mándala como texto.
