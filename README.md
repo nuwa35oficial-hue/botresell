@@ -3,7 +3,7 @@
 Le mandas un audio («he vendido en Vinted unas Nike talla 42 por 35 €») y el bot:
 
 1. Transcribe el audio con Whisper (OpenAI).
-2. Saca los datos con GPT: compra/venta, artículo, precio, fecha, plataforma (si la dices; si no, «Indefinido», sin preguntarte) y notas. **El precio que dices es el final** (ya incluye envío y comisiones). Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
+2. Saca los datos con GPT: compra/venta, artículo, precio, fecha y notas (la plataforma no se apunta). **El precio que dices es el final** (ya incluye envío y comisiones). Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
 3. Te enseña lo que ha entendido con botones **✅ Guardar / ❌ Cancelar**.
 4. Lo apunta en Google Sheets con **una fila por artículo**: al vender, rellena la misma fila de la compra y calcula el beneficio.
 
@@ -15,7 +15,7 @@ También acepta mensajes de texto.
 - Al **vender**, di el número: *«He vendido la 7 en Vinted por 230»*.
   Si no lo dices, el bot busca en tu stock lo que se parece y te deja elegir con botones.
 - **Lotes con varias cosas:** al comprar, di lo que trae (*«Switch con Mario Kart, Zelda y 4 juegos más por 250»*; si no dices nombres, salen «Juego 1, Juego 2…»). En **Notas** queda *«Falta por vender: …»*. Al vender parte (*«he vendido la 7, la Switch con 2 juegos, por 150»*), el bot te enseña la lista con botones ✅/⬜ para marcar lo vendido, y actualiza Notas con lo que queda y un historial (*«Vendido 2026-10-09: … (150 €)»*). Cuando no queda nada, el lote pasa a «vendido». También puedes escribir a mano en Notas *«Falta por vender: a, b, c»* en un artículo antiguo y el bot lo usará.
-- La venta **no crea una fila nueva**: se apunta en la fila de esa compra (fecha, plataforma y precio de venta, beneficio), que pasa a «vendido».
+- La venta **no crea una fila nueva**: se apunta en la fila de esa compra (fecha y precio de venta, beneficio), que pasa a «vendido».
 - El bot te dice el **beneficio de ese artículo**: precio de venta − precio de compra.
 - Si vendes algo que nunca apuntaste como compra, se crea una fila «venta sin compra».
 - **Lotes vendidos por partes:** si compras una Switch con 3 juegos (#7) y vendes primero la consola, dilo: *«vendo la Switch de la 7, me quedan los juegos»*. La fila queda en **«venta parcial»**, sigue en `/stock` y el bot te dice cuánto llevas recuperado. Con lo último que vendas (*«he vendido los juegos que me quedaban de la 7»*) pasa a **«vendido»** con el beneficio final. Si el bot no lo pilla bien, antes de guardar tienes el botón **🔁 queda algo por vender / ya está todo vendido**.
@@ -94,8 +94,8 @@ export $(grep -v '^#' .env | xargs) && python bot.py
 | Ref | Número del artículo (#1, #2…) |
 | Estado | en stock / venta parcial / vendido / venta sin compra |
 | Artículo | Descripción |
-| Fecha, Plataforma y Precio compra | Datos de la compra (plataforma «Indefinido» si no la dices) |
-| Fecha, Plataforma y Precio venta | Datos de la venta (si vendes un lote por partes, el precio se va sumando) |
+| Fecha y Precio compra | Datos de la compra |
+| Fecha y Precio venta | Datos de la venta (si vendes un lote por partes, el precio se va sumando) |
 | Beneficio | Precio venta − precio compra |
 | Notas | Detalles extra (talla, estado, lote…) |
 | Registrado, Actualizado, Textos | Cuándo se creó y se modificó la fila, y lo que dijiste en los audios |

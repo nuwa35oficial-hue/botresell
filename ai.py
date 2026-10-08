@@ -40,11 +40,10 @@ SCHEMA = {
                     "type": "object",
                     "additionalProperties": False,
                     "required": [
-                        "tipo", "plataforma", "articulo", "precio", "fecha", "notas", "ref", "parcial", "contenido", "vendidos",
+                        "tipo", "articulo", "precio", "fecha", "notas", "ref", "parcial", "contenido", "vendidos",
                     ],
                     "properties": {
                         "tipo": {"type": "string", "enum": ["compra", "venta"]},
-                        "plataforma": {"type": "string", "enum": ["Wallapop", "Vinted", "Indefinido"]},
                         "articulo": {"type": "string"},
                         "precio": {"type": "number"},
                         "fecha": {"type": "string"},
@@ -71,7 +70,6 @@ común y usando los nombres del STOCK si se parecen.
 
 Reglas:
 - tipo: "venta" si el usuario vende/ha vendido; "compra" si compra/ha comprado.
-- plataforma: Wallapop o Vinted solo si el usuario lo dice ("walla" = Wallapop). Si no lo dice, "Indefinido".
 - articulo: descripción breve y clara (marca, modelo, talla si la dice).
 - precio: importe en euros tal como lo dice el usuario. Ya incluye envío y comisiones: no sumes ni restes nada.
 - fecha: formato AAAA-MM-DD. Interpreta "ayer", "el lunes", etc. respecto a hoy. Si no se dice, hoy.
@@ -90,7 +88,7 @@ Reglas:
   los nombres de lo que vende. Si dice cuántos pero no cuáles ("la switch con 2 juegos"), elige esa cantidad
   de la lista (los primeros de ese tipo). Si dice que vende todo o "lo que quedaba", toda la lista.
   En cualquier otro caso, [].
-- NUNCA preguntes por la plataforma, la fecha, el comprador ni el vendedor: si faltan, usa los valores por defecto.
+- NUNCA preguntes por la plataforma (no se apunta), la fecha, el comprador ni el vendedor: si faltan, usa los valores por defecto.
 - Solo si falta el precio o no se entiende si es compra o venta, no inventes: deja "operaciones" vacío
   y escribe en "aclaracion" una pregunta corta. Si todo está claro, "aclaracion" = null.
 - Si el mensaje no tiene nada que ver con compras/ventas, operaciones vacío y aclaracion explicando qué necesitas.
@@ -99,16 +97,16 @@ Reglas:
 
 Ejemplos (entrada -> lo que hay que sacar):
 - "he comprado una nintendo switch por 200 euros con dos juegos mario odyssey y mario kart 8"
-  -> compra · Indefinido · articulo "Nintendo Switch + Mario Odyssey + Mario Kart 8" · precio 200
+  -> compra · articulo "Nintendo Switch + Mario Odyssey + Mario Kart 8" · precio 200
      · contenido ["Nintendo Switch", "Mario Odyssey", "Mario Kart 8"]
 - "he comprado una switch con 6 juegos por 250" -> compra · "Nintendo Switch + 6 juegos" · 250
      · contenido ["Nintendo Switch", "Juego 1", "Juego 2", "Juego 3", "Juego 4", "Juego 5", "Juego 6"]
 - (stock: #7 ... falta por vender: Nintendo Switch, Juego 1, Juego 2, Juego 3, Juego 4, Juego 5, Juego 6)
   "he vendido la switch de la 7 con 2 juegos por 150" -> venta · ref 7 · 150 · parcial true
      · vendidos ["Nintendo Switch", "Juego 1", "Juego 2"]
-- "compré en walla unas jordan talla 43 a 60 pavos" -> compra · Wallapop · "Jordan talla 43" · 60
-- "he vendido la 3 por 50 en vinted" -> venta · Vinted · ref 3 · precio 50 · parcial false
-- "vendo la switch de la 7 por 120, me quedan los juegos" -> venta · Indefinido · ref 7 · precio 120 · parcial true
+- "compré en walla unas jordan talla 43 a 60 pavos" -> compra · "Jordan talla 43" · 60
+- "he vendido la 3 por 50 en vinted" -> venta · ref 3 · precio 50 · parcial false
+- "vendo la switch de la 7 por 120, me quedan los juegos" -> venta · ref 7 · precio 120 · parcial true
 
 STOCK (artículos comprados aún sin vender del todo; "venta parcial" = ya vendió parte del lote):
 {stock}"""
@@ -191,8 +189,7 @@ def extraer_basico(texto: str) -> dict | None:
     articulo = re.sub(r"(?i)\b(en|por|de)\s+(wallapop|walla|vinted)\b", " ", articulo)
     articulo = re.sub(r"(?i)^\s*(un|una|unos|unas|el|la|los|las)\s+", "", articulo.strip())
     articulo = re.sub(r"\s{2,}", " ", articulo).strip(" ,.")
-    plataforma = "Wallapop" if re.search(r"walla", tl) else "Vinted" if "vinted" in tl else "Indefinido"
-    return {"tipo": "venta" if es_venta else "compra", "plataforma": plataforma,
+    return {"tipo": "venta" if es_venta else "compra",
             "articulo": articulo[:1].upper() + articulo[1:] if articulo else "Artículo sin descripción",
             "precio": precio, "fecha": datetime.now(TZ).strftime("%Y-%m-%d"), "notas": None,
             "ref": None, "parcial": False, "contenido": [], "vendidos": []}

@@ -60,7 +60,7 @@ def candidatos(articulo: str, items: dict, maximo: int = 8) -> list[dict]:
 
 def texto_stock(items: dict) -> str:
     stock = sorted((it for it in items.values() if not it["vendido"]), key=lambda it: it["ref"])
-    return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['plataforma']}, {it['fecha']}, coste {it['coste']} €"
+    return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['fecha']}, coste {it['coste']} €"
                      + (f"; venta parcial, ya recuperado {it['ingresos']} €" if it["parcial"] else "") + ")"
                      + (f" · falta por vender: {', '.join(it['pendientes'])}" if it.get("pendientes") else "")
                      for it in stock[-150:])
@@ -81,8 +81,7 @@ def describir(op: dict, items: dict | None = None, ref_compra: int | None = None
     cab = f"{EMOJI[op['tipo']]} <b>{op['tipo'].upper()}</b>"
     if ref_compra:
         cab += f" <b>#{ref_compra}</b>"
-    plataforma = f" · {op['plataforma']}" if op.get("plataforma") not in (None, "", "Indefinido", "Otra") else ""
-    linea = (f"{cab}{plataforma} · {op['fecha']}\n"
+    linea = (f"{cab} · {op['fecha']}\n"
              f"   {html.escape(op['articulo'])} — <b>{eur(op['precio'])}</b>")
     if op.get("notas"):
         linea += f"\n   📝 {html.escape(op['notas'])}"
@@ -137,7 +136,6 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     prefijo, titulo = _periodo(context)
     r = await asyncio.to_thread(sheets.resumen, prefijo)
-    plataformas = "\n".join(f"   {p}: {eur(v)}" for p, v in sorted(r["por_plataforma"].items())) or "   —"
     await update.message.reply_html(
         f"📊 <b>Resumen {titulo}</b>\n\n"
         f"💰 Ventas: {r['n_ventas']} → {eur(r['ventas'])}\n"
@@ -145,8 +143,7 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"💶 Caja (ventas − compras): {eur_signo(r['beneficio'])}\n\n"
         f"📈 <b>Beneficio de artículos vendidos: {eur_signo(r['beneficio_articulos'])}</b> "
         f"({r['articulos_vendidos']} artículos)\n"
-        f"📦 En stock ahora: {r['en_stock']} artículos (costaron {eur(r['valor_stock'])})\n\n"
-        f"Neto por plataforma:\n{plataformas}"
+        f"📦 En stock ahora: {r['en_stock']} artículos (costaron {eur(r['valor_stock'])})"
     )
 
 
@@ -159,7 +156,7 @@ async def cmd_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("📦 No tienes nada en stock.")
         return
     lineas = [f"<b>#{it['ref']}</b> {html.escape(it['articulo'])} · {eur(it['coste'])} · "
-              f"{it['plataforma']} · {it['fecha']}"
+              f"{it['fecha']}"
               + (f"\n   🟡 venta parcial: ya recuperado {eur(it['ingresos'])}" if it["parcial"] else "")
               + (f"\n   📦 falta por vender: {html.escape(', '.join(it['pendientes']))}" if it.get("pendientes") else "")
               for it in stock]
@@ -199,9 +196,9 @@ async def cmd_ultimas(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ref = sheets._ref(f.get("Ref"))
         linea = f"{'#' + str(ref) + ' ' if ref else ''}<b>{html.escape(str(f.get('Artículo', '')))}</b> · {f.get('Estado', '')}"
         if f.get("Fecha compra"):
-            linea += f"\n   🛒 {f['Fecha compra']} · {f.get('Plataforma compra', '')} · {eur(sheets._num(f.get('Precio compra')))}"
+            linea += f"\n   🛒 {f['Fecha compra']} · {eur(sheets._num(f.get('Precio compra')))}"
         if f.get("Fecha venta"):
-            linea += f"\n   💰 {f['Fecha venta']} · {f.get('Plataforma venta', '')} · {eur(sheets._num(f.get('Precio venta')))}"
+            linea += f"\n   💰 {f['Fecha venta']} · {eur(sheets._num(f.get('Precio venta')))}"
         if f.get("Estado") == sheets.VENDIDO:
             linea += f"\n   📈 {eur_signo(sheets._num(f.get('Beneficio')))}"
         lineas.append(linea)

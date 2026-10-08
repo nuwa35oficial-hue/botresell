@@ -12,7 +12,6 @@ import logging
 import os
 import re
 import uuid
-from collections import defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -26,8 +25,8 @@ HOJA_ANTIGUA = os.getenv("SHEET_TAB", "Movimientos")  # formato antiguo (una fil
 
 CABECERA = [
     "ID", "Ref", "Estado", "Artículo",
-    "Fecha compra", "Plataforma compra", "Precio compra",
-    "Fecha venta", "Plataforma venta", "Precio venta",
+    "Fecha compra", "Precio compra",
+    "Fecha venta", "Precio venta",
     "Beneficio", "Notas", "Registrado", "Actualizado", "Textos",
 ]
 ULTIMA_COL = chr(ord("A") + len(CABECERA) - 1)
@@ -102,8 +101,8 @@ def fila_compra(op: dict, ref: int, texto: str, ts: str) -> dict:
         notas = poner_pendientes(notas, contenido)
     return {
         "ID": uuid.uuid4().hex[:8], "Ref": ref, "Estado": EN_STOCK, "Artículo": op["articulo"],
-        "Fecha compra": op["fecha"], "Plataforma compra": op["plataforma"], "Precio compra": op["precio"],
-        "Fecha venta": "", "Plataforma venta": "", "Precio venta": "", "Beneficio": "",
+        "Fecha compra": op["fecha"], "Precio compra": op["precio"],
+        "Fecha venta": "", "Precio venta": "", "Beneficio": "",
         "Notas": notas, "Registrado": ts, "Actualizado": ts, "Textos": texto,
     }
 
@@ -111,8 +110,8 @@ def fila_compra(op: dict, ref: int, texto: str, ts: str) -> dict:
 def fila_venta_suelta(op: dict, texto: str, ts: str) -> dict:
     return {
         "ID": uuid.uuid4().hex[:8], "Ref": "", "Estado": SIN_COMPRA, "Artículo": op["articulo"],
-        "Fecha compra": "", "Plataforma compra": "", "Precio compra": "",
-        "Fecha venta": op["fecha"], "Plataforma venta": op["plataforma"], "Precio venta": op["precio"],
+        "Fecha compra": "", "Precio compra": "",
+        "Fecha venta": op["fecha"], "Precio venta": op["precio"],
         "Beneficio": "",
         "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
     }
@@ -133,7 +132,6 @@ def sumar_venta(fila: dict, op: dict, texto: str, ts: str) -> dict:
     f.update({
         "Estado": estado,
         "Fecha venta": max(str(f.get("Fecha venta") or ""), op["fecha"]),
-        "Plataforma venta": _juntar(f.get("Plataforma venta"), op["plataforma"]),
         "Precio venta": venta,
         "Beneficio": round(venta - _num(f.get("Precio compra")), 2),
         "Notas": notas,
@@ -242,9 +240,6 @@ def adaptar_fila(f: dict) -> dict:
     """Convierte una fila de la versión anterior (con gastos de envío/comisión) a las columnas nuevas.
     Se usa el coste total y el ingreso neto como precios, para que el beneficio no cambie."""
     g = {c: f.get(c, "") for c in CABECERA}
-    for c in ("Plataforma compra", "Plataforma venta"):
-        if g[c] == "Otra":
-            g[c] = "Indefinido"
     for c in ("Precio compra", "Precio venta", "Beneficio"):  # siempre números, para que salga el €
         if g[c] not in ("", None):
             g[c] = round(_num(g[c]), 2)
@@ -275,7 +270,7 @@ def convertir_antiguas(antiguas: list[dict]) -> list[dict]:
     """Pasa el formato más antiguo (una fila por compra y otra por venta) al nuevo (una por artículo)."""
     def op_de(f):
         return {"tipo": f.get("Tipo"), "articulo": str(f.get("Artículo", "")), "fecha": str(f.get("Fecha", "")),
-                "plataforma": str(f.get("Plataforma", "")), "precio": abs(_num(f.get("Neto"))),
+                "precio": abs(_num(f.get("Neto"))),
                 "notas": f.get("Notas") or None}
 
     usados = [r for f in antiguas if f.get("Tipo") == "compra" and (r := _ref(f.get("Ref"))) is not None]
@@ -321,7 +316,7 @@ def _item(f: dict) -> dict:
     con_ventas = f.get("Estado") in (VENDIDO, PARCIAL)
     return {
         "ref": _ref(f.get("Ref")), "articulo": str(f.get("Artículo", "")),
-        "plataforma": str(f.get("Plataforma compra", "")), "fecha": str(f.get("Fecha compra", "")),
+        "fecha": str(f.get("Fecha compra", "")),
         "coste": round(_num(f.get("Precio compra")), 2), "vendido": vendido,
         "parcial": f.get("Estado") == PARCIAL,
         "ingresos": round(_num(f.get("Precio venta")), 2) if con_ventas else 0.0,
@@ -406,19 +401,17 @@ def resumen(prefijo: str) -> dict:
 
 
 def calcular_resumen(filas: list[dict], prefijo: str) -> dict:
-    r = {"compras": 0.0, "ventas": 0.0, "n_compras": 0, "n_ventas": 0, "por_plataforma": defaultdict(float),
+    r = {"compras": 0.0, "ventas": 0.0, "n_compras": 0, "n_ventas": 0,
          "articulos_vendidos": 0, "beneficio_articulos": 0.0, "en_stock": 0, "valor_stock": 0.0}
     for f in filas:
         if f.get("Fecha compra") and str(f["Fecha compra"]).startswith(prefijo):
             coste = _num(f.get("Precio compra"))
             r["compras"] += coste
             r["n_compras"] += 1
-            r["por_plataforma"][f.get("Plataforma compra") or "Indefinido"] -= coste
         if f.get("Fecha venta") and str(f["Fecha venta"]).startswith(prefijo):
             venta = _num(f.get("Precio venta"))
             r["ventas"] += venta
             r["n_ventas"] += 1
-            r["por_plataforma"][f.get("Plataforma venta") or "Indefinido"] += venta
             if f.get("Estado") == VENDIDO:
                 r["articulos_vendidos"] += 1
                 r["beneficio_articulos"] += _num(f.get("Beneficio"))

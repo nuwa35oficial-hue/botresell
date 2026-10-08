@@ -31,12 +31,12 @@ EUR_SIGNO = '+#,##0.00 "€";-#,##0.00 "€";0.00 "€"'
 # (columna, ancho en px, alineación)  -> índice = posición en la cabecera
 ANCHOS = {
     "ID": 80, "Ref": 60, "Estado": 150, "Artículo": 300,
-    "Fecha compra": 105, "Plataforma compra": 115, "Precio compra": 115,
-    "Fecha venta": 105, "Plataforma venta": 115, "Precio venta": 115,
+    "Fecha compra": 110, "Precio compra": 120,
+    "Fecha venta": 110, "Precio venta": 120,
     "Beneficio": 115, "Notas": 240,
     "Registrado": 135, "Actualizado": 135, "Textos": 300,
 }
-CENTRADAS = ["Ref", "Estado", "Fecha compra", "Plataforma compra", "Fecha venta", "Plataforma venta"]
+CENTRADAS = ["Ref", "Estado", "Fecha compra", "Fecha venta"]
 OCULTAS = ["ID", "Registrado", "Actualizado", "Textos"]
 
 
