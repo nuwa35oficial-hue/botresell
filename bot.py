@@ -60,8 +60,20 @@ def candidatos(articulo: str, items: dict, maximo: int = 8) -> list[dict]:
 
 def texto_stock(items: dict) -> str:
     stock = sorted((it for it in items.values() if not it["vendido"]), key=lambda it: it["ref"])
-    return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['plataforma']}, {it['fecha']}, coste {it['coste']} €)"
+    return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['plataforma']}, {it['fecha']}, coste {it['coste']} €"
+                     + (f"; venta parcial, ya recuperado {it['ingresos']} €" if it["parcial"] else "") + ")"
                      for it in stock[-150:])
+
+
+def linea_lote(it: dict, parcial: bool, ingresos: float) -> str:
+    """Cómo queda el artículo tras la venta: lote a medias o cerrado."""
+    if parcial:
+        falta = it["coste"] - ingresos
+        estado = (f"faltan {eur(falta)} para cubrir el coste" if falta > 0
+                  else f"ya ganas {eur_signo(-falta)}")
+        return (f"\n   🟡 <b>Queda algo por vender</b>: sigue en /stock"
+                f"\n   💶 Recuperado {eur(ingresos)} de {eur(it['coste'])} ({estado})")
+    return f"\n   ✅ <b>Vendido todo</b>\n   📈 Beneficio: <b>{eur_signo(ingresos - it['coste'])}</b>"
 
 
 def describir(op: dict, items: dict | None = None, ref_compra: int | None = None) -> str:
@@ -70,26 +82,18 @@ def describir(op: dict, items: dict | None = None, ref_compra: int | None = None
         cab += f" <b>#{ref_compra}</b>"
     linea = (f"{cab} · {op['plataforma']} · {op['fecha']}\n"
              f"   {html.escape(op['articulo'])} — <b>{eur(op['precio'])}</b>")
-    extras = []
-    if op.get("envio"):
-        extras.append(f"envío {eur(op['envio'])}")
-    if op.get("comision"):
-        extras.append(f"comisión {eur(op['comision'])}")
-    if extras:
-        linea += f" ({', '.join(extras)})"
-    linea += f"\n   Neto: {eur(sheets.neto(op))}"
     if op.get("contraparte"):
-        linea += f" · {html.escape(op['contraparte'])}"
+        linea += f"\n   👤 {html.escape(op['contraparte'])}"
     if op.get("notas"):
         linea += f"\n   📝 {html.escape(op['notas'])}"
     if op["tipo"] == "venta" and items is not None:
         it = items.get(op.get("ref")) if op.get("ref") else None
         if it:
-            ingresos = it["ingresos"] + sheets.neto(op)
-            linea += (f"\n   ↪️ De la compra <b>#{it['ref']}</b> {html.escape(it['articulo'])} "
-                      f"(coste {eur(it['coste'])})\n   📈 Beneficio: <b>{eur_signo(ingresos - it['coste'])}</b>")
-            if it["vendido"]:
-                linea += " (sumando ventas anteriores de ese lote)"
+            ingresos = it["ingresos"] + op["precio"]
+            linea += f"\n   ↪️ De la compra <b>#{it['ref']}</b> {html.escape(it['articulo'])} (coste {eur(it['coste'])})"
+            if it["ingresos"]:
+                linea += f"\n   ➕ Ya habías vendido parte de este lote por {eur(it['ingresos'])}"
+            linea += linea_lote(it, op.get("parcial", False), ingresos)
         else:
             linea += "\n   ↪️ Sin compra asociada"
     return linea
@@ -103,13 +107,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "👋 Mándame un <b>audio</b> (o texto) con tus compras y ventas y las apunto en tu hoja.\n\n"
         "🛒 Cada <b>compra</b> recibe un número (#1, #2…).\n"
         "💰 Al <b>vender</b>, di el número (<i>«he vendido la 7 por 230 en Vinted»</i>) "
-        "o descríbela y te pregunto cuál es. Te digo el beneficio de ese artículo.\n\n"
+        "o descríbela y te pregunto cuál es. Te digo el beneficio de ese artículo.\n"
+        "🟡 Si vendes parte de un lote, dilo: <i>«vendo la Switch de la 7, me quedan los juegos»</i>.\n\n"
         "Comandos:\n"
         "/stock — lo que tienes sin vender\n"
         "/beneficios — beneficio de cada artículo vendido este mes (o <code>/beneficios 2026</code>, <code>/beneficios todo</code>)\n"
         "/resumen — resumen del mes (o <code>/resumen 2026-09</code>, <code>/resumen todo</code>)\n"
-        "/ultimas — últimas 10 operaciones\n"
-        "/deshacer — borra lo último que guardaste\n\n"
+        "/ultimas — últimos 10 artículos apuntados o modificados\n"
+        "/deshacer — deshace lo último que guardaste\n\n"
         f"Tu ID de Telegram: <code>{uid}</code>"
     )
 
@@ -147,9 +152,11 @@ async def cmd_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("📦 No tienes nada en stock.")
         return
     lineas = [f"<b>#{it['ref']}</b> {html.escape(it['articulo'])} · {eur(it['coste'])} · "
-              f"{it['plataforma']} · {it['fecha']}" for it in stock]
-    total = sum(it["coste"] for it in stock)
-    texto = f"📦 <b>Stock ({len(stock)} artículos, {eur(total)})</b>\n\n" + "\n".join(lineas)
+              f"{it['plataforma']} · {it['fecha']}"
+              + (f"\n   🟡 venta parcial: ya recuperado {eur(it['ingresos'])}" if it["parcial"] else "")
+              for it in stock]
+    total = sum(max(0.0, it["coste"] - it["ingresos"]) for it in stock)
+    texto = f"📦 <b>Stock ({len(stock)} artículos, {eur(total)} por recuperar)</b>\n\n" + "\n".join(lineas)
     for i in range(0, len(texto), 4000):
         await update.message.reply_html(texto[i:i + 4000])
 
@@ -177,43 +184,51 @@ async def cmd_ultimas(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     filas = await asyncio.to_thread(sheets.ultimas, 10)
     if not filas:
-        await update.message.reply_text("Aún no hay operaciones.")
+        await update.message.reply_text("Aún no hay nada apuntado.")
         return
     lineas = []
-    for f in filas:
+    for f in reversed(filas):
         ref = sheets._ref(f.get("Ref"))
-        lineas.append(f"{EMOJI.get(f['Tipo'], '•')}{f' #{ref}' if ref else ''} {f['Fecha']} · {f['Plataforma']} · "
-                      f"{html.escape(str(f['Artículo']))} · {eur(sheets._num(f['Neto']))}")
-    await update.message.reply_html("🧾 <b>Últimas operaciones</b>\n\n" + "\n".join(lineas))
+        linea = f"{'#' + str(ref) + ' ' if ref else ''}<b>{html.escape(str(f.get('Artículo', '')))}</b> · {f.get('Estado', '')}"
+        if f.get("Fecha compra"):
+            linea += f"\n   🛒 {f['Fecha compra']} · {f.get('Plataforma compra', '')} · {eur(sheets._num(f.get('Precio compra')))}"
+        if f.get("Fecha venta"):
+            linea += f"\n   💰 {f['Fecha venta']} · {f.get('Plataforma venta', '')} · {eur(sheets._num(f.get('Precio venta')))}"
+        if f.get("Estado") == sheets.VENDIDO:
+            linea += f"\n   📈 {eur_signo(sheets._num(f.get('Beneficio')))}"
+        lineas.append(linea)
+    await update.message.reply_html("🧾 <b>Últimos artículos tocados</b>\n\n" + "\n\n".join(lineas))
 
 
 async def cmd_deshacer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not autorizado(update):
         return
-    ids = context.user_data.get("ultimos_ids")
-    if not ids:
+    cambios = context.user_data.get("ultimos_cambios")
+    if not cambios:
         await update.message.reply_text("No tengo nada reciente que deshacer.")
         return
-    n = await asyncio.to_thread(sheets.borrar, ids)
-    context.user_data["ultimos_ids"] = None
-    await update.message.reply_text(f"↩️ Borradas {n} operación(es).")
+    await asyncio.to_thread(sheets.deshacer, cambios)
+    context.user_data["ultimos_cambios"] = None
+    await update.message.reply_text("↩️ Deshecho: la hoja ha vuelto a como estaba antes de lo último que guardaste.")
 
 
 # ---------- flujo de una operación ----------
 
 async def guardar_y_contar(context, pendiente: dict) -> str:
-    ids, items, ref_por_id = await asyncio.to_thread(sheets.guardar, pendiente["ops"], pendiente["texto"])
-    context.user_data["ultimos_ids"] = ids
+    cambios, items, refs = await asyncio.to_thread(sheets.guardar, pendiente["ops"], pendiente["texto"])
+    context.user_data["ultimos_cambios"] = cambios
     bloques = []
-    for op, id_ in zip(pendiente["ops"], ids):
+    for op, ref in zip(pendiente["ops"], refs):
         if op["tipo"] == "compra":
-            bloques.append(describir(op, ref_compra=ref_por_id.get(id_)))
+            bloques.append(describir(op, ref_compra=ref))
         else:
-            it = items.get(op.get("ref")) if op.get("ref") else None
+            it = items.get(ref) if ref else None
             b = describir(op)
             if it:
-                b += (f"\n   ↪️ Compra <b>#{it['ref']}</b>: coste {eur(it['coste'])} · "
-                      f"ingresos {eur(it['ingresos'])}\n   📈 <b>Beneficio: {eur_signo(it['beneficio'])}</b>")
+                b += (f"\n   ↪️ Apuntada en la fila de la compra <b>#{it['ref']}</b> (coste {eur(it['coste'])})"
+                      + linea_lote(it, it["parcial"], it["ingresos"]))
+            else:
+                b += "\n   ↪️ Venta sin compra asociada (fila nueva)"
             bloques.append(b)
     return pendiente["cabecera"] + "✅ <b>Guardado</b>\n\n" + "\n\n".join(bloques) + "\n\n/deshacer si me he equivocado"
 
@@ -246,10 +261,16 @@ async def siguiente_paso(context, clave: str, responder):
 
     resumen_ops = "\n\n".join(describir(o, items) for o in ops)
     aviso = f"\n\n⚠️ {html.escape(pendiente['aclaracion'])}" if pendiente.get("aclaracion") else ""
-    botones = InlineKeyboardMarkup([[
+    filas = [[
         InlineKeyboardButton("✅ Guardar", callback_data=f"ok:{clave}"),
         InlineKeyboardButton("❌ Cancelar", callback_data=f"no:{clave}"),
-    ]])
+    ]]
+    for i, o in enumerate(ops):  # permite corregir si el lote queda a medias o se cierra
+        if o["tipo"] == "venta" and o.get("ref"):
+            texto_boton = ("🔁 #{}: no, ya está todo vendido" if o.get("parcial")
+                           else "🔁 #{}: queda algo por vender").format(o["ref"])
+            filas.append([InlineKeyboardButton(texto_boton, callback_data=f"p:{clave}:{i}")])
+    botones = InlineKeyboardMarkup(filas)
     await responder(pendiente["cabecera"] + resumen_ops + aviso + "\n\n¿Lo guardo?", botones)
 
 
@@ -328,6 +349,13 @@ async def on_boton(update: Update, context: ContextTypes.DEFAULT_TYPE):
             op["ref"] = ref
         else:
             op["sin_ref"] = True
+        await q.answer()
+        await siguiente_paso(context, clave, responder)
+        return
+
+    if accion == "p":
+        op = pendiente["ops"][int(partes[2])]
+        op["parcial"] = not op.get("parcial", False)
         await q.answer()
         await siguiente_paso(context, clave, responder)
         return

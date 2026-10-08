@@ -29,20 +29,18 @@ SCHEMA = {
                     "type": "object",
                     "additionalProperties": False,
                     "required": [
-                        "tipo", "plataforma", "articulo", "precio",
-                        "envio", "comision", "fecha", "contraparte", "notas", "ref",
+                        "tipo", "plataforma", "articulo", "precio", "fecha", "contraparte", "notas", "ref", "parcial",
                     ],
                     "properties": {
                         "tipo": {"type": "string", "enum": ["compra", "venta"]},
                         "plataforma": {"type": "string", "enum": ["Wallapop", "Vinted", "Otra"]},
                         "articulo": {"type": "string"},
                         "precio": {"type": "number"},
-                        "envio": NUM_O_NULL,
-                        "comision": NUM_O_NULL,
                         "fecha": {"type": "string"},
                         "contraparte": STR_O_NULL,
                         "notas": STR_O_NULL,
                         "ref": {"type": ["integer", "null"]},
+                        "parcial": {"type": "boolean"},
                     },
                 },
             },
@@ -58,9 +56,7 @@ Reglas:
 - tipo: "venta" si el usuario vende/ha vendido; "compra" si compra/ha comprado.
 - plataforma: Wallapop, Vinted u Otra (si dice "walla" = Wallapop). Si no la dice, usa "Otra".
 - articulo: descripción breve y clara (marca, modelo, talla si la dice).
-- precio: importe del artículo en euros (número, sin envío ni comisión).
-- envio: gastos de envío que paga EL USUARIO, si los menciona; si no, null.
-- comision: comisión/protección que paga EL USUARIO, si la menciona; si no, null.
+- precio: importe en euros tal como lo dice el usuario. Ya incluye envío y comisiones: no sumes ni restes nada.
 - fecha: formato AAAA-MM-DD. Interpreta "ayer", "el lunes", etc. respecto a hoy. Si no se dice, hoy.
 - contraparte: nombre/usuario del comprador o vendedor si lo dice; si no, null.
 - notas: cualquier otro detalle útil (estado, talla, lote...); si no, null.
@@ -68,11 +64,14 @@ Reglas:
   Si el usuario dice un número ("la 7", "la número 7", "la referencia 7", "#7"), pon ese número.
   Si no dice número pero la descripción encaja claramente con UN SOLO artículo del STOCK, pon su número.
   Si encajan varios, ninguno o tienes dudas, null. En compras, siempre null.
+- parcial: SOLO en ventas. true si el usuario vende solo una parte de un lote y le queda algo por vender
+  (p. ej. "vendo la Switch de la 7, me quedan los juegos", "he vendido uno de los juegos de la 7", "solo la consola").
+  false si lo vende todo, si dice que es lo último que quedaba, o si no indica nada. En compras, false.
 - Si falta el precio o no se entiende si es compra o venta, no inventes: deja "operaciones" vacío
   y escribe en "aclaracion" una pregunta corta. Si todo está claro, "aclaracion" = null.
 - Si el mensaje no tiene nada que ver con compras/ventas, operaciones vacío y aclaracion explicando qué necesitas.
 
-STOCK (artículos comprados aún sin vender):
+STOCK (artículos comprados aún sin vender del todo; "venta parcial" = ya vendió parte del lote):
 {stock}"""
 
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]

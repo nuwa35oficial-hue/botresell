@@ -1,9 +1,11 @@
-"""Guardado y consulta de operaciones en Google Sheets, con stock y beneficio por artículo.
+"""Google Sheets: UNA FILA POR ARTÍCULO.
 
-Cada COMPRA recibe un número de referencia (Ref: 1, 2, 3...).
-Cada VENTA puede ir enlazada a la Ref de la compra de la que sale.
-El beneficio de un artículo = suma del neto de sus ventas - lo que costó la compra.
-(Si vendes un lote por partes, enlaza cada venta a la misma Ref y se acumulan.)
+- Una compra crea una fila nueva con su número (Ref #1, #2...).
+- Una venta enlazada a una compra NO crea fila: rellena las columnas de venta de esa misma fila
+  y calcula el beneficio. (Si vendes un lote por partes, las ventas se van sumando en la fila.)
+- Una venta que no viene de ninguna compra apuntada crea una fila con solo la parte de venta.
+- Los precios son los que dices en el audio (ya incluyen envío y comisiones).
+  Beneficio = precio de venta - precio de compra.
 """
 import json
 import os
@@ -14,42 +16,23 @@ from zoneinfo import ZoneInfo
 
 import gspread
 
+import estilo
+
 TZ = ZoneInfo(os.getenv("TZ", "Europe/Madrid"))
-HOJA = os.getenv("SHEET_TAB", "Movimientos")
+HOJA = os.getenv("INVENTORY_TAB", "Artículos")
+HOJA_ANTIGUA = os.getenv("SHEET_TAB", "Movimientos")  # formato antiguo (una fila por operación), solo para migrar
+
 CABECERA = [
-    "ID", "Fecha", "Tipo", "Plataforma", "Artículo", "Precio", "Envío",
-    "Comisión", "Neto", "Contraparte", "Notas", "Registrado", "Texto original",
-    # columnas de stock (N..Q)
-    "Ref", "Estado", "Ingresos venta", "Beneficio",
+    "ID", "Ref", "Estado", "Artículo",
+    "Fecha compra", "Plataforma compra", "Precio compra",
+    "Fecha venta", "Plataforma venta", "Precio venta",
+    "Beneficio", "Vendedor", "Comprador", "Notas", "Registrado", "Actualizado", "Textos",
 ]
-COL_REF = "N"
-COL_FIN = "Q"
+ULTIMA_COL = chr(ord("A") + len(CABECERA) - 1)
+
+EN_STOCK, PARCIAL, VENDIDO, SIN_COMPRA = "en stock", "venta parcial", "vendido", "venta sin compra"
 
 _ws = None
-
-
-def _hoja():
-    """Abre (y crea/actualiza si hace falta) la pestaña de movimientos."""
-    global _ws
-    if _ws is not None:
-        return _ws
-    creds = os.getenv("GOOGLE_CREDENTIALS_JSON")
-    if creds:
-        gc = gspread.service_account_from_dict(json.loads(creds))
-    else:
-        gc = gspread.service_account(filename=os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json"))
-    libro = gc.open_by_key(os.environ["SPREADSHEET_ID"])
-    try:
-        ws = libro.worksheet(HOJA)
-    except gspread.WorksheetNotFound:
-        ws = libro.add_worksheet(title=HOJA, rows=1000, cols=len(CABECERA))
-    if ws.col_count < len(CABECERA):
-        ws.add_cols(len(CABECERA) - ws.col_count)
-    if ws.row_values(1) != CABECERA:
-        ws.update(range_name="A1", values=[CABECERA])
-        ws.freeze(rows=1)
-    _ws = ws
-    return ws
 
 
 # ---------- utilidades ----------
@@ -72,112 +55,236 @@ def _ref(v):
         return None
 
 
-def neto(op: dict) -> float:
-    """Venta: lo que te queda. Compra: lo que te cuesta (negativo)."""
-    extras = (op.get("envio") or 0) + (op.get("comision") or 0)
-    if op["tipo"] == "venta":
-        return round(op["precio"] - extras, 2)
-    return round(-(op["precio"] + extras), 2)
+def _ahora() -> str:
+    return datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _juntar(viejo, nuevo, sep=", ") -> str:
+    viejo, nuevo = str(viejo or "").strip(), str(nuevo or "").strip()
+    if not nuevo or nuevo in viejo.split(sep):
+        return viejo
+    return f"{viejo}{sep}{nuevo}" if viejo else nuevo
+
+
+# ---------- construcción de filas (sin tocar la hoja) ----------
+
+def fila_compra(op: dict, ref: int, texto: str, ts: str) -> dict:
+    return {
+        "ID": uuid.uuid4().hex[:8], "Ref": ref, "Estado": EN_STOCK, "Artículo": op["articulo"],
+        "Fecha compra": op["fecha"], "Plataforma compra": op["plataforma"], "Precio compra": op["precio"],
+        "Fecha venta": "", "Plataforma venta": "", "Precio venta": "", "Beneficio": "",
+        "Vendedor": op.get("contraparte") or "", "Comprador": "",
+        "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
+    }
+
+
+def fila_venta_suelta(op: dict, texto: str, ts: str) -> dict:
+    return {
+        "ID": uuid.uuid4().hex[:8], "Ref": "", "Estado": SIN_COMPRA, "Artículo": op["articulo"],
+        "Fecha compra": "", "Plataforma compra": "", "Precio compra": "",
+        "Fecha venta": op["fecha"], "Plataforma venta": op["plataforma"], "Precio venta": op["precio"],
+        "Beneficio": "", "Vendedor": "", "Comprador": op.get("contraparte") or "",
+        "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
+    }
+
+
+def sumar_venta(fila: dict, op: dict, texto: str, ts: str) -> dict:
+    """Devuelve la fila de la compra con la venta añadida (acumula si ya tenía ventas)."""
+    f = dict(fila)
+    venta = round(_num(f.get("Precio venta")) + op["precio"], 2)
+    f.update({
+        "Estado": PARCIAL if op.get("parcial") else VENDIDO,
+        "Fecha venta": max(str(f.get("Fecha venta") or ""), op["fecha"]),
+        "Plataforma venta": _juntar(f.get("Plataforma venta"), op["plataforma"]),
+        "Precio venta": venta,
+        "Beneficio": round(venta - _num(f.get("Precio compra")), 2),
+        "Comprador": _juntar(f.get("Comprador"), op.get("contraparte")),
+        "Notas": _juntar(f.get("Notas"), op.get("notas"), " | "),
+        "Actualizado": ts, "Textos": _juntar(f.get("Textos"), texto, " | "),
+    })
+    return f
+
+
+def _a_lista(f: dict) -> list:
+    return [f.get(c, "") for c in CABECERA]
+
+
+# ---------- acceso a la hoja ----------
+
+def _hoja():
+    global _ws
+    if _ws is not None:
+        return _ws
+    creds = os.getenv("GOOGLE_CREDENTIALS_JSON")
+    if creds:
+        gc = gspread.service_account_from_dict(json.loads(creds))
+    else:
+        gc = gspread.service_account(filename=os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json"))
+    libro = gc.open_by_key(os.environ["SPREADSHEET_ID"])
+    try:
+        ws = libro.worksheet(HOJA)
+    except gspread.WorksheetNotFound:
+        ws = libro.add_worksheet(title=HOJA, rows=1000, cols=len(CABECERA))
+    if ws.col_count < len(CABECERA):
+        ws.add_cols(len(CABECERA) - ws.col_count)
+
+    cabecera_actual = ws.row_values(1)
+    if cabecera_actual != CABECERA:
+        filas_viejas = ws.get_all_records(value_render_option="UNFORMATTED_VALUE") if cabecera_actual else []
+        ws.clear()
+        nuevas = [CABECERA] + [_a_lista(adaptar_fila(f)) for f in filas_viejas if f.get("ID")]
+        ws.update(range_name="A1", values=nuevas, value_input_option="RAW")
+        ws.freeze(rows=1)
+    if len(ws.col_values(1)) <= 1:  # pestaña vacía: traer lo que hubiera en el formato antiguo
+        _migrar(libro, ws)
+    if os.getenv("FORMAT_SHEET", "true").lower() not in ("0", "false", "no"):
+        estilo.aplicar(ws, CABECERA)
+    _ws = ws
+    return ws
+
+
+def adaptar_fila(f: dict) -> dict:
+    """Convierte una fila de la versión anterior (con gastos de envío/comisión) a las columnas nuevas.
+    Se usa el coste total y el ingreso neto como precios, para que el beneficio no cambie."""
+    g = {c: f.get(c, "") for c in CABECERA}
+    if "Coste total" in f and f.get("Precio compra") != "":
+        g["Precio compra"] = round(_num(f.get("Coste total")), 2)
+    if "Ingreso neto" in f and f.get("Precio venta") != "":
+        g["Precio venta"] = round(_num(f.get("Ingreso neto")), 2)
+    if g["Precio compra"] != "" and g["Precio venta"] != "":
+        g["Beneficio"] = round(_num(g["Precio venta"]) - _num(g["Precio compra"]), 2)
+    return g
+
+
+def _migrar(libro, ws):
+    try:
+        vieja = libro.worksheet(HOJA_ANTIGUA)
+    except gspread.WorksheetNotFound:
+        return
+    filas = convertir_antiguas(vieja.get_all_records(value_render_option="UNFORMATTED_VALUE"))
+    if filas:
+        ws.append_rows([_a_lista(f) for f in filas], value_input_option="RAW", table_range="A1")
+
+
+def convertir_antiguas(antiguas: list[dict]) -> list[dict]:
+    """Pasa el formato más antiguo (una fila por compra y otra por venta) al nuevo (una por artículo)."""
+    def op_de(f):
+        return {"tipo": f.get("Tipo"), "articulo": str(f.get("Artículo", "")), "fecha": str(f.get("Fecha", "")),
+                "plataforma": str(f.get("Plataforma", "")), "precio": abs(_num(f.get("Neto"))),
+                "contraparte": f.get("Contraparte") or None, "notas": f.get("Notas") or None}
+
+    usados = [r for f in antiguas if f.get("Tipo") == "compra" and (r := _ref(f.get("Ref"))) is not None]
+    siguiente = max(usados, default=0) + 1
+    por_ref, salida = {}, []
+    for f in antiguas:
+        if f.get("Tipo") != "compra":
+            continue
+        r = _ref(f.get("Ref"))
+        if r is None or r in por_ref:
+            r, siguiente = siguiente, siguiente + 1
+        nueva = fila_compra(op_de(f), r, str(f.get("Texto original", "")), str(f.get("Registrado", "")))
+        por_ref[r] = nueva
+        salida.append(nueva)
+    for f in antiguas:
+        if f.get("Tipo") != "venta":
+            continue
+        r, ts, txt = _ref(f.get("Ref")), str(f.get("Registrado", "")), str(f.get("Texto original", ""))
+        if r in por_ref:
+            actual = sumar_venta(por_ref[r], op_de(f), txt, ts)
+            salida[salida.index(por_ref[r])] = actual
+            por_ref[r] = actual
+        else:
+            salida.append(fila_venta_suelta(op_de(f), txt, ts))
+    return salida
 
 
 def _leer():
     ws = _hoja()
-    return ws, ws.get_all_records(value_render_option="UNFORMATTED_VALUE")
+    filas = ws.get_all_records(value_render_option="UNFORMATTED_VALUE")
+    for i, f in enumerate(filas):
+        f["_fila"] = i + 2
+    return ws, filas
 
 
-# ---------- cálculo de stock y beneficios (sin tocar la hoja) ----------
-
-def calcular(filas: list[dict]):
-    """Devuelve (items, columnas N..Q para cada fila, ref por ID)."""
-    usados = [r for f in filas if f.get("Tipo") == "compra" and (r := _ref(f.get("Ref"))) is not None]
-    siguiente = max(usados, default=0) + 1
-
-    items, refs = {}, []
-    for f in filas:
-        r = _ref(f.get("Ref"))
-        if f.get("Tipo") == "compra":
-            if r is None or r in items:  # compra sin número (p. ej. antigua): se le asigna uno
-                r = siguiente
-                siguiente += 1
-            items[r] = {
-                "ref": r, "articulo": str(f.get("Artículo", "")), "plataforma": str(f.get("Plataforma", "")),
-                "fecha": str(f.get("Fecha", "")), "coste": round(-_num(f.get("Neto")), 2),
-                "ingresos": 0.0, "n_ventas": 0, "fecha_venta": "",
-            }
-        refs.append(r)
-
-    for f, r in zip(filas, refs):
-        if f.get("Tipo") == "venta" and r in items:
-            it = items[r]
-            it["ingresos"] = round(it["ingresos"] + _num(f.get("Neto")), 2)
-            it["n_ventas"] += 1
-            it["fecha_venta"] = max(it["fecha_venta"], str(f.get("Fecha", "")))
-
-    for it in items.values():
-        it["vendido"] = it["n_ventas"] > 0
-        it["beneficio"] = round(it["ingresos"] - it["coste"], 2) if it["vendido"] else None
-
-    columnas = []
-    for f, r in zip(filas, refs):
-        if f.get("Tipo") == "compra":
-            it = items[r]
-            columnas.append([r, "vendido" if it["vendido"] else "en stock",
-                             it["ingresos"] if it["vendido"] else "",
-                             it["beneficio"] if it["vendido"] else ""])
-        else:
-            columnas.append([r if r is not None else "", "", "", ""])
-
-    ref_por_id = {str(f.get("ID")): r for f, r in zip(filas, refs)}
-    return items, columnas, ref_por_id
+def _item(f: dict) -> dict:
+    vendido = f.get("Estado") == VENDIDO
+    con_ventas = f.get("Estado") in (VENDIDO, PARCIAL)
+    return {
+        "ref": _ref(f.get("Ref")), "articulo": str(f.get("Artículo", "")),
+        "plataforma": str(f.get("Plataforma compra", "")), "fecha": str(f.get("Fecha compra", "")),
+        "coste": round(_num(f.get("Precio compra")), 2), "vendido": vendido,
+        "parcial": f.get("Estado") == PARCIAL,
+        "ingresos": round(_num(f.get("Precio venta")), 2) if con_ventas else 0.0,
+        "beneficio": round(_num(f.get("Beneficio")), 2) if con_ventas else None,
+        "fecha_venta": str(f.get("Fecha venta", "")),
+    }
 
 
-def recalcular():
-    """Recalcula Ref/Estado/Ingresos/Beneficio y los escribe en la hoja."""
-    ws, filas = _leer()
-    items, columnas, ref_por_id = calcular(filas)
-    if filas:
-        ws.update(range_name=f"{COL_REF}2:{COL_FIN}{len(filas) + 1}", values=columnas,
-                  value_input_option="RAW")
-    return items, ref_por_id
+def _items(filas: list[dict]) -> dict:
+    return {r: _item(f) for f in filas if (r := _ref(f.get("Ref"))) is not None}
 
 
 # ---------- operaciones ----------
 
 def guardar(ops: list[dict], texto_original: str):
-    """Guarda las operaciones. Devuelve (ids, items, ref_por_id)."""
-    ws = _hoja()
-    registrado = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
-    filas, ids = [], []
+    """Aplica las operaciones. Devuelve (cambios para deshacer, items, ref de cada op)."""
+    ws, filas = _leer()
+    por_ref = {r: f for f in filas if (r := _ref(f.get("Ref"))) is not None}
+    siguiente = max(por_ref, default=0) + 1
+    ts = _ahora()
+    nuevas, cambios, refs = [], [], []
+
     for op in ops:
-        id_ = uuid.uuid4().hex[:8]
-        ids.append(id_)
-        ref = op.get("ref") if op["tipo"] == "venta" else None
-        filas.append([
-            id_, op["fecha"], op["tipo"], op["plataforma"], op["articulo"],
-            op["precio"], op.get("envio") or 0, op.get("comision") or 0, neto(op),
-            op.get("contraparte") or "", op.get("notas") or "", registrado, texto_original,
-            ref if ref else "", "", "", "",
-        ])
-    # RAW: los números se guardan como números y la fecha como texto AAAA-MM-DD
-    ws.append_rows(filas, value_input_option="RAW", table_range="A1")
-    items, ref_por_id = recalcular()
-    return ids, items, ref_por_id
+        if op["tipo"] == "compra":
+            f = fila_compra(op, siguiente, texto_original, ts)
+            nuevas.append(f)
+            por_ref[siguiente] = f
+            refs.append(siguiente)
+            siguiente += 1
+        elif op.get("ref") in por_ref:
+            r = op["ref"]
+            antes = por_ref[r]
+            despues = sumar_venta(antes, op, texto_original, ts)
+            if "_fila" in antes:  # fila que ya estaba en la hoja: se modifica en su sitio
+                cambios.append(("editada", antes["ID"], _a_lista(antes)))
+                ws.update(range_name=f"A{antes['_fila']}:{ULTIMA_COL}{antes['_fila']}",
+                          values=[_a_lista(despues)], value_input_option="RAW")
+                despues["_fila"] = antes["_fila"]
+            else:  # comprada y vendida en el mismo mensaje
+                nuevas[nuevas.index(antes)] = despues
+            por_ref[r] = despues
+            refs.append(r)
+        else:
+            nuevas.append(fila_venta_suelta(op, texto_original, ts))
+            refs.append(None)
+
+    if nuevas:
+        ws.append_rows([_a_lista(f) for f in nuevas], value_input_option="RAW", table_range="A1")
+        cambios += [("nueva", f["ID"], None) for f in nuevas]
+
+    items = {r: _item(f) for r, f in por_ref.items()}
+    return cambios, items, refs
 
 
-def borrar(ids: list[str]) -> int:
+def deshacer(cambios: list) -> int:
+    """Revierte lo último guardado: restaura las filas editadas y borra las nuevas."""
     ws = _hoja()
-    columna = ws.col_values(1)
-    filas = sorted((i + 1 for i, v in enumerate(columna) if v in ids), reverse=True)
-    for f in filas:
-        ws.delete_rows(f)
-    recalcular()
-    return len(filas)
+    ids = ws.col_values(1)
+    fila_de = {v: i + 1 for i, v in enumerate(ids)}
+    for tipo, id_, antes in cambios:
+        if tipo == "editada" and id_ in fila_de:
+            n = fila_de[id_]
+            ws.update(range_name=f"A{n}:{ULTIMA_COL}{n}", values=[antes], value_input_option="RAW")
+    borrar = sorted((fila_de[id_] for tipo, id_, _ in cambios if tipo == "nueva" and id_ in fila_de), reverse=True)
+    for n in borrar:
+        ws.delete_rows(n)
+    return len(cambios)
 
 
 def inventario() -> dict:
     """Todos los artículos comprados (vendidos y en stock), por Ref."""
-    items, _ = recalcular()
-    return items
+    _, filas = _leer()
+    return _items(filas)
 
 
 def resumen(prefijo: str) -> dict:
@@ -187,37 +294,40 @@ def resumen(prefijo: str) -> dict:
 
 
 def calcular_resumen(filas: list[dict], prefijo: str) -> dict:
-    r = {"compras": 0.0, "ventas": 0.0, "n_compras": 0, "n_ventas": 0,
-         "por_plataforma": defaultdict(float)}
+    r = {"compras": 0.0, "ventas": 0.0, "n_compras": 0, "n_ventas": 0, "por_plataforma": defaultdict(float),
+         "articulos_vendidos": 0, "beneficio_articulos": 0.0, "en_stock": 0, "valor_stock": 0.0}
     for f in filas:
-        if not str(f.get("Fecha", "")).startswith(prefijo):
-            continue
-        n = _num(f.get("Neto"))
-        if f.get("Tipo") == "venta":
-            r["ventas"] += n
-            r["n_ventas"] += 1
-        elif f.get("Tipo") == "compra":
-            r["compras"] += -n
+        if f.get("Fecha compra") and str(f["Fecha compra"]).startswith(prefijo):
+            coste = _num(f.get("Precio compra"))
+            r["compras"] += coste
             r["n_compras"] += 1
-        r["por_plataforma"][f.get("Plataforma") or "Otra"] += n
+            r["por_plataforma"][f.get("Plataforma compra") or "Otra"] -= coste
+        if f.get("Fecha venta") and str(f["Fecha venta"]).startswith(prefijo):
+            venta = _num(f.get("Precio venta"))
+            r["ventas"] += venta
+            r["n_ventas"] += 1
+            r["por_plataforma"][f.get("Plataforma venta") or "Otra"] += venta
+            if f.get("Estado") == VENDIDO:
+                r["articulos_vendidos"] += 1
+                r["beneficio_articulos"] += _num(f.get("Beneficio"))
+        if f.get("Estado") == EN_STOCK:
+            r["en_stock"] += 1
+            r["valor_stock"] += _num(f.get("Precio compra"))
+        elif f.get("Estado") == PARCIAL:  # lo que aún falta por recuperar de ese lote
+            r["en_stock"] += 1
+            r["valor_stock"] += max(0.0, _num(f.get("Precio compra")) - _num(f.get("Precio venta")))
+    for k in ("compras", "ventas", "beneficio_articulos", "valor_stock"):
+        r[k] = round(r[k], 2)
     r["beneficio"] = round(r["ventas"] - r["compras"], 2)
-
-    items, _, _ = calcular(filas)
-    vendidos = [it for it in items.values() if it["vendido"] and it["fecha_venta"].startswith(prefijo)]
-    r["articulos_vendidos"] = len(vendidos)
-    r["beneficio_articulos"] = round(sum(it["beneficio"] for it in vendidos), 2)
-    r["en_stock"] = sum(1 for it in items.values() if not it["vendido"])
-    r["valor_stock"] = round(sum(it["coste"] for it in items.values() if not it["vendido"]), 2)
     return r
 
 
 def beneficios(prefijo: str) -> list[dict]:
     _, filas = _leer()
-    items, _, _ = calcular(filas)
-    vendidos = [it for it in items.values() if it["vendido"] and it["fecha_venta"].startswith(prefijo)]
+    vendidos = [it for it in _items(filas).values() if it["vendido"] and it["fecha_venta"].startswith(prefijo)]
     return sorted(vendidos, key=lambda it: (it["fecha_venta"], it["ref"]))
 
 
 def ultimas(n: int = 10) -> list[dict]:
     _, filas = _leer()
-    return filas[-n:]
+    return sorted(filas, key=lambda f: str(f.get("Actualizado", "")))[-n:]

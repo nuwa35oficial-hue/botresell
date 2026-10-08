@@ -1,30 +1,32 @@
 # Bot de Telegram: compras y ventas de Wallapop y Vinted
 
-Le mandas un audio («he vendido en Vinted unas Nike talla 42 por 35 €, envío 3,50») y el bot:
+Le mandas un audio («he vendido en Vinted unas Nike talla 42 por 35 €») y el bot:
 
 1. Transcribe el audio con Whisper (OpenAI).
-2. Saca los datos con GPT: compra/venta, plataforma, artículo, precio, envío, comisión, fecha, comprador/vendedor y notas. Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
+2. Saca los datos con GPT: compra/venta, plataforma, artículo, precio, fecha, comprador/vendedor y notas. **El precio que dices es el final** (ya incluye envío y comisiones). Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
 3. Te enseña lo que ha entendido con botones **✅ Guardar / ❌ Cancelar**.
-4. Lo apunta en una hoja de Google Sheets, con una columna **Neto** (lo que ganas o gastas de verdad).
+4. Lo apunta en Google Sheets con **una fila por artículo**: al vender, rellena la misma fila de la compra y calcula el beneficio.
 
 También acepta mensajes de texto.
 
 ## Stock y beneficio por artículo
 
 - Cada **compra** recibe un número: **#1, #2, #3…** El bot te lo dice al guardarla.
-- Al **vender**, di el número: *«He vendido la 7 en Vinted por 230, envío 3,50»*.
+- Al **vender**, di el número: *«He vendido la 7 en Vinted por 230»*.
   Si no lo dices, el bot busca en tu stock lo que se parece y te deja elegir con botones.
-- El bot te dice el **beneficio de ese artículo**: lo que te quedó de la venta (sin envío ni comisión) menos lo que te costó.
-- **Lotes:** si compras una Switch con 3 juegos (#7) y vendes cosas por separado, enlaza cada venta a la #7 y el beneficio se va sumando.
-- Las compras que ya tenías apuntadas reciben un número automáticamente.
+- La venta **no crea una fila nueva**: se apunta en la fila de esa compra (fecha, plataforma y precio de venta, beneficio), que pasa a «vendido».
+- El bot te dice el **beneficio de ese artículo**: precio de venta − precio de compra.
+- Si vendes algo que nunca apuntaste como compra, se crea una fila «venta sin compra».
+- **Lotes vendidos por partes:** si compras una Switch con 3 juegos (#7) y vendes primero la consola, dilo: *«vendo la Switch de la 7, me quedan los juegos»*. La fila queda en **«venta parcial»**, sigue en `/stock` y el bot te dice cuánto llevas recuperado. Con lo último que vendas (*«he vendido los juegos que me quedaban de la 7»*) pasa a **«vendido»** con el beneficio final. Si el bot no lo pilla bien, antes de guardar tienes el botón **🔁 queda algo por vender / ya está todo vendido**.
+- La primera vez, el bot crea la pestaña **«Artículos»** y pasa ahí lo que tuvieras en «Movimientos» (la pestaña antigua no se toca; puedes borrarla cuando veas que todo está bien).
 
 | Comando | Qué hace |
 |---|---|
 | `/stock` | Lo que tienes sin vender, con su número y lo que te costó |
 | `/beneficios` | Beneficio de cada artículo vendido este mes (`/beneficios 2026-09`, `/beneficios todo`) |
 | `/resumen` | Ventas, compras, beneficio de artículos vendidos y valor del stock |
-| `/ultimas` | Últimas 10 operaciones |
-| `/deshacer` | Borra lo último que guardaste |
+| `/ultimas` | Últimos 10 artículos apuntados o modificados |
+| `/deshacer` | Deshace lo último que guardaste (también devuelve a «en stock» una venta) |
 
 ---
 
@@ -47,7 +49,7 @@ También acepta mensajes de texto.
 5. Crea una hoja nueva en Google Sheets y **compártela** (botón Compartir) con el email de la cuenta de servicio (`...@...iam.gserviceaccount.com`) como **Editor**.
 6. Copia el ID de la hoja de su URL: `https://docs.google.com/spreadsheets/d/`**`ESTE_ID`**`/edit`. Es `SPREADSHEET_ID`.
 
-El bot crea solo la pestaña «Movimientos» con sus columnas.
+El bot crea solo la pestaña «Artículos» con sus columnas.
 
 ### 4. Tu ID de Telegram
 Arranca el bot una primera vez y escríbele `/start`: te dirá tu ID. Ponlo en `ALLOWED_USER_IDS` para que **solo tú** puedas usarlo. Si no lo pones, cualquiera que encuentre el bot podría escribir en tu hoja.
@@ -83,25 +85,31 @@ export $(grep -v '^#' .env | xargs) && python bot.py
 
 ---
 
-## Columnas de la hoja
+## Columnas de la hoja (pestaña «Artículos», una fila por artículo)
 
 | Columna | Qué guarda |
 |---|---|
 | ID | Identificador interno (para /deshacer) |
-| Fecha | Fecha de la operación (AAAA-MM-DD) |
-| Tipo | compra / venta |
-| Plataforma | Wallapop / Vinted / Otra |
-| Artículo, Precio, Envío, Comisión | Lo que dijiste |
-| Neto | Venta: precio − envío − comisión. Compra: −(precio + envío + comisión) |
-| Contraparte, Notas | Datos extra |
-| Registrado, Texto original | Cuándo se apuntó y la transcripción literal |
-| Ref | Compra: su número. Venta: el número de la compra de la que sale |
-| Estado | Solo en compras: en stock / vendido |
-| Ingresos venta, Beneficio | Solo en compras vendidas: lo que sacaste y lo que ganaste |
+| Ref | Número del artículo (#1, #2…) |
+| Estado | en stock / venta parcial / vendido / venta sin compra |
+| Artículo | Descripción |
+| Fecha, Plataforma y Precio compra | Datos de la compra |
+| Fecha, Plataforma y Precio venta | Datos de la venta (si vendes un lote por partes, el precio se va sumando) |
+| Beneficio | Precio venta − precio compra |
+| Vendedor, Comprador, Notas | Datos extra |
+| Registrado, Actualizado, Textos | Cuándo se creó y se modificó la fila, y lo que dijiste en los audios |
 
-Si cambias a mano la Ref de una venta, el bot recalcula los beneficios la próxima vez que guardes algo o uses `/stock`.
+### Aspecto de la hoja
+Al arrancar, el bot le da formato a la pestaña «Artículos»:
+- Cabecera fija, con la parte de **compra en azul** y la de **venta en verde**, y botones de filtro para ordenar y filtrar.
+- Cada fila se colorea según su estado: **azul** en stock, **amarillo** venta parcial, **verde** vendido, **gris** venta sin compra.
+- Beneficio en **verde** si ganas y en **rojo** si pierdes. Los precios salen en euros.
+- Estado con desplegable, por si lo cambias a mano.
+- Las columnas técnicas (ID, Registrado, Actualizado, Textos) quedan **ocultas**. Para verlas, pulsa las flechitas que aparecen entre las letras de las columnas.
 
-Puedes corregir a mano cualquier celda: `/resumen` lee siempre lo que haya en la hoja.
+Si alguna vez prefieres que no toque el formato, añade la variable `FORMAT_SHEET=false` en Railway. (Ojo: cada vez que arranca, el bot vuelve a poner sus colores y borra otras reglas de «formato condicional» de esa pestaña.)
+
+Puedes corregir a mano cualquier celda (si cambias un precio, ajusta también el Beneficio): `/stock`, `/beneficios` y `/resumen` leen siempre lo que haya en la hoja.
 
 ## Ajustes opcionales
 - `AUTO_CONFIRM=true`: guarda sin preguntar; si se equivoca, usas `/deshacer`.
