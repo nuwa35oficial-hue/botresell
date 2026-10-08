@@ -8,7 +8,9 @@
   Beneficio = precio de venta - precio de compra.
 """
 import json
+import logging
 import os
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -33,6 +35,7 @@ ULTIMA_COL = chr(ord("A") + len(CABECERA) - 1)
 EN_STOCK, PARCIAL, VENDIDO, SIN_COMPRA = "en stock", "venta parcial", "vendido", "venta sin compra"
 
 _ws = None
+log = logging.getLogger("sheets")
 
 
 # ---------- utilidades ----------
@@ -111,6 +114,70 @@ def _a_lista(f: dict) -> list:
 
 # ---------- acceso a la hoja ----------
 
+def _es_id(v) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{8}", str(v or "")))
+
+
+def _valores(ws) -> list[list]:
+    return ws.get_values(value_render_option="UNFORMATTED_VALUE")
+
+
+def _sin_vacias_final(fila: list) -> list:
+    fila = list(fila)
+    while fila and fila[-1] in ("", None):
+        fila.pop()
+    return fila
+
+
+def _a_dicts(cabecera: list, filas: list[list], primera_fila: int = 2) -> list[dict]:
+    """Convierte filas en diccionarios usando la cabecera dada (sin fallar por cabeceras raras)."""
+    salida = []
+    for i, fila in enumerate(filas):
+        if not any(v not in ("", None) for v in fila):
+            continue
+        d = {c: (fila[j] if j < len(fila) else "") for j, c in enumerate(cabecera) if c}
+        d["_fila"] = primera_fila + i
+        salida.append(d)
+    return salida
+
+
+def _escribir_filas(ws, desde: int, filas: list[list]) -> None:
+    """Escribe filas a partir de la fila `desde` (sin usar «append», que puede pisar la cabecera)."""
+    if not filas:
+        return
+    hasta = desde + len(filas) - 1
+    if hasta > ws.row_count:
+        ws.add_rows(hasta - ws.row_count + 100)
+    ws.update(range_name=f"A{desde}:{ULTIMA_COL}{hasta}", values=filas, value_input_option="RAW")
+
+
+def _reparar_cabecera(libro, ws) -> None:
+    valores = _valores(ws)
+    primera = _sin_vacias_final(valores[0]) if valores else []
+    if primera == CABECERA:
+        return
+    if not primera:
+        # fila 1 vacía: se pone la cabecera; si no había nada más, se traen los datos antiguos
+        ws.update(range_name="A1", values=[CABECERA], value_input_option="RAW")
+        if not any(any(v not in ("", None) for v in f) for f in valores[1:]):
+            _migrar(libro, ws)
+        log.warning("Cabecera vacía: repuesta")
+    elif _es_id(primera[0]):
+        # alguien (o algo) escribió un artículo en la fila 1: se inserta la cabecera encima, sin perder nada
+        ws.insert_row(CABECERA, index=1, value_input_option="RAW")
+        log.warning("Había un artículo en la fila de la cabecera: cabecera insertada encima")
+    elif "Coste total" in primera or "Ingreso neto" in primera:
+        # versión anterior (con envío/comisión): se adapta al formato nuevo
+        viejas = _a_dicts(primera, valores[1:])
+        nuevas = [CABECERA] + [_a_lista(adaptar_fila(f)) for f in viejas if f.get("ID")]
+        ws.clear()
+        _escribir_filas(ws, 1, nuevas)
+        log.warning("Hoja adaptada al formato sin envío/comisión")
+    else:
+        ws.update(range_name="A1", values=[CABECERA], value_input_option="RAW")
+        log.warning("Cabecera desconocida %s: reemplazada", primera[:5])
+
+
 def _hoja():
     global _ws
     if _ws is not None:
@@ -127,16 +194,7 @@ def _hoja():
         ws = libro.add_worksheet(title=HOJA, rows=1000, cols=len(CABECERA))
     if ws.col_count < len(CABECERA):
         ws.add_cols(len(CABECERA) - ws.col_count)
-
-    cabecera_actual = ws.row_values(1)
-    if cabecera_actual != CABECERA:
-        filas_viejas = ws.get_all_records(value_render_option="UNFORMATTED_VALUE") if cabecera_actual else []
-        ws.clear()
-        nuevas = [CABECERA] + [_a_lista(adaptar_fila(f)) for f in filas_viejas if f.get("ID")]
-        ws.update(range_name="A1", values=nuevas, value_input_option="RAW")
-        ws.freeze(rows=1)
-    if len(ws.col_values(1)) <= 1:  # pestaña vacía: traer lo que hubiera en el formato antiguo
-        _migrar(libro, ws)
+    _reparar_cabecera(libro, ws)
     if os.getenv("FORMAT_SHEET", "true").lower() not in ("0", "false", "no"):
         estilo.aplicar(ws, CABECERA)
     _ws = ws
@@ -161,9 +219,11 @@ def _migrar(libro, ws):
         vieja = libro.worksheet(HOJA_ANTIGUA)
     except gspread.WorksheetNotFound:
         return
-    filas = convertir_antiguas(vieja.get_all_records(value_render_option="UNFORMATTED_VALUE"))
-    if filas:
-        ws.append_rows([_a_lista(f) for f in filas], value_input_option="RAW", table_range="A1")
+    valores = _valores(vieja)
+    if not valores:
+        return
+    filas = convertir_antiguas(_a_dicts(valores[0], valores[1:]))
+    _escribir_filas(ws, 2, [_a_lista(f) for f in filas])
 
 
 def convertir_antiguas(antiguas: list[dict]) -> list[dict]:
@@ -199,10 +259,15 @@ def convertir_antiguas(antiguas: list[dict]) -> list[dict]:
 
 
 def _leer():
+    """Lee la hoja. Si la fila 1 no es la cabecera (alguien la tocó), la repara antes de seguir."""
+    global _ws
     ws = _hoja()
-    filas = ws.get_all_records(value_render_option="UNFORMATTED_VALUE")
-    for i, f in enumerate(filas):
-        f["_fila"] = i + 2
+    valores = _valores(ws)
+    if not valores or _sin_vacias_final(valores[0]) != CABECERA:
+        _reparar_cabecera(ws.spreadsheet, ws)
+        valores = _valores(ws)
+    filas = _a_dicts(CABECERA, valores[1:])
+    ws._total_filas = len(valores)  # para saber dónde añadir
     return ws, filas
 
 
@@ -259,7 +324,7 @@ def guardar(ops: list[dict], texto_original: str):
             refs.append(None)
 
     if nuevas:
-        ws.append_rows([_a_lista(f) for f in nuevas], value_input_option="RAW", table_range="A1")
+        _escribir_filas(ws, ws._total_filas + 1, [_a_lista(f) for f in nuevas])
         cambios += [("nueva", f["ID"], None) for f in nuevas]
 
     items = {r: _item(f) for r, f in por_ref.items()}
