@@ -80,10 +80,9 @@ def describir(op: dict, items: dict | None = None, ref_compra: int | None = None
     cab = f"{EMOJI[op['tipo']]} <b>{op['tipo'].upper()}</b>"
     if ref_compra:
         cab += f" <b>#{ref_compra}</b>"
-    linea = (f"{cab} · {op['plataforma']} · {op['fecha']}\n"
+    plataforma = f" · {op['plataforma']}" if op.get("plataforma") not in (None, "", "Indefinido", "Otra") else ""
+    linea = (f"{cab}{plataforma} · {op['fecha']}\n"
              f"   {html.escape(op['articulo'])} — <b>{eur(op['precio'])}</b>")
-    if op.get("contraparte"):
-        linea += f"\n   👤 {html.escape(op['contraparte'])}"
     if op.get("notas"):
         linea += f"\n   📝 {html.escape(op['notas'])}"
     if op["tipo"] == "venta" and items is not None:

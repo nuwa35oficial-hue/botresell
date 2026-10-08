@@ -3,7 +3,7 @@
 Le mandas un audio («he vendido en Vinted unas Nike talla 42 por 35 €») y el bot:
 
 1. Transcribe el audio con Whisper (OpenAI).
-2. Saca los datos con GPT: compra/venta, plataforma, artículo, precio, fecha, comprador/vendedor y notas. **El precio que dices es el final** (ya incluye envío y comisiones). Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
+2. Saca los datos con GPT: compra/venta, artículo, precio, fecha, plataforma (si la dices; si no, «Indefinido», sin preguntarte) y notas. **El precio que dices es el final** (ya incluye envío y comisiones). Entiende «ayer» o «el lunes», y varias operaciones en un mismo audio.
 3. Te enseña lo que ha entendido con botones **✅ Guardar / ❌ Cancelar**.
 4. Lo apunta en Google Sheets con **una fila por artículo**: al vender, rellena la misma fila de la compra y calcula el beneficio.
 
@@ -93,10 +93,10 @@ export $(grep -v '^#' .env | xargs) && python bot.py
 | Ref | Número del artículo (#1, #2…) |
 | Estado | en stock / venta parcial / vendido / venta sin compra |
 | Artículo | Descripción |
-| Fecha, Plataforma y Precio compra | Datos de la compra |
+| Fecha, Plataforma y Precio compra | Datos de la compra (plataforma «Indefinido» si no la dices) |
 | Fecha, Plataforma y Precio venta | Datos de la venta (si vendes un lote por partes, el precio se va sumando) |
 | Beneficio | Precio venta − precio compra |
-| Vendedor, Comprador, Notas | Datos extra |
+| Notas | Detalles extra (talla, estado, lote…) |
 | Registrado, Actualizado, Textos | Cuándo se creó y se modificó la fila, y lo que dijiste en los audios |
 
 ### Aspecto de la hoja

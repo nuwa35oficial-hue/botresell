@@ -28,7 +28,7 @@ CABECERA = [
     "ID", "Ref", "Estado", "Artículo",
     "Fecha compra", "Plataforma compra", "Precio compra",
     "Fecha venta", "Plataforma venta", "Precio venta",
-    "Beneficio", "Vendedor", "Comprador", "Notas", "Registrado", "Actualizado", "Textos",
+    "Beneficio", "Notas", "Registrado", "Actualizado", "Textos",
 ]
 ULTIMA_COL = chr(ord("A") + len(CABECERA) - 1)
 
@@ -76,7 +76,6 @@ def fila_compra(op: dict, ref: int, texto: str, ts: str) -> dict:
         "ID": uuid.uuid4().hex[:8], "Ref": ref, "Estado": EN_STOCK, "Artículo": op["articulo"],
         "Fecha compra": op["fecha"], "Plataforma compra": op["plataforma"], "Precio compra": op["precio"],
         "Fecha venta": "", "Plataforma venta": "", "Precio venta": "", "Beneficio": "",
-        "Vendedor": op.get("contraparte") or "", "Comprador": "",
         "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
     }
 
@@ -86,7 +85,7 @@ def fila_venta_suelta(op: dict, texto: str, ts: str) -> dict:
         "ID": uuid.uuid4().hex[:8], "Ref": "", "Estado": SIN_COMPRA, "Artículo": op["articulo"],
         "Fecha compra": "", "Plataforma compra": "", "Precio compra": "",
         "Fecha venta": op["fecha"], "Plataforma venta": op["plataforma"], "Precio venta": op["precio"],
-        "Beneficio": "", "Vendedor": "", "Comprador": op.get("contraparte") or "",
+        "Beneficio": "",
         "Notas": op.get("notas") or "", "Registrado": ts, "Actualizado": ts, "Textos": texto,
     }
 
@@ -101,7 +100,6 @@ def sumar_venta(fila: dict, op: dict, texto: str, ts: str) -> dict:
         "Plataforma venta": _juntar(f.get("Plataforma venta"), op["plataforma"]),
         "Precio venta": venta,
         "Beneficio": round(venta - _num(f.get("Precio compra")), 2),
-        "Comprador": _juntar(f.get("Comprador"), op.get("contraparte")),
         "Notas": _juntar(f.get("Notas"), op.get("notas"), " | "),
         "Actualizado": ts, "Textos": _juntar(f.get("Textos"), texto, " | "),
     })
@@ -149,6 +147,7 @@ def _escribir_filas(ws, desde: int, filas: list[list]) -> None:
     if hasta > ws.row_count:
         ws.add_rows(hasta - ws.row_count + 100)
     ws.update(range_name=f"A{desde}:{ULTIMA_COL}{hasta}", values=filas, value_input_option="RAW")
+    estilo.formato_filas(ws, CABECERA, desde, hasta)
 
 
 def _reparar_cabecera(libro, ws) -> None:
@@ -166,13 +165,15 @@ def _reparar_cabecera(libro, ws) -> None:
         # alguien (o algo) escribió un artículo en la fila 1: se inserta la cabecera encima, sin perder nada
         ws.insert_row(CABECERA, index=1, value_input_option="RAW")
         log.warning("Había un artículo en la fila de la cabecera: cabecera insertada encima")
-    elif "Coste total" in primera or "Ingreso neto" in primera:
-        # versión anterior (con envío/comisión): se adapta al formato nuevo
+    elif "ID" in primera and "Ref" in primera:
+        # versión anterior del bot (otras columnas): se recolocan los datos por nombre de columna
         viejas = _a_dicts(primera, valores[1:])
         nuevas = [CABECERA] + [_a_lista(adaptar_fila(f)) for f in viejas if f.get("ID")]
         ws.clear()
+        if ws.col_count > len(CABECERA):  # quitar columnas que sobran (vendedor, comprador, gastos...)
+            ws.delete_columns(len(CABECERA) + 1, ws.col_count)
         _escribir_filas(ws, 1, nuevas)
-        log.warning("Hoja adaptada al formato sin envío/comisión")
+        log.warning("Hoja adaptada a las columnas nuevas")
     else:
         ws.update(range_name="A1", values=[CABECERA], value_input_option="RAW")
         log.warning("Cabecera desconocida %s: reemplazada", primera[:5])
@@ -205,6 +206,14 @@ def adaptar_fila(f: dict) -> dict:
     """Convierte una fila de la versión anterior (con gastos de envío/comisión) a las columnas nuevas.
     Se usa el coste total y el ingreso neto como precios, para que el beneficio no cambie."""
     g = {c: f.get(c, "") for c in CABECERA}
+    for c in ("Plataforma compra", "Plataforma venta"):
+        if g[c] == "Otra":
+            g[c] = "Indefinido"
+    for c in ("Precio compra", "Precio venta", "Beneficio"):  # siempre números, para que salga el €
+        if g[c] not in ("", None):
+            g[c] = round(_num(g[c]), 2)
+    if _ref(g["Ref"]) is not None:
+        g["Ref"] = _ref(g["Ref"])
     if "Coste total" in f and f.get("Precio compra") != "":
         g["Precio compra"] = round(_num(f.get("Coste total")), 2)
     if "Ingreso neto" in f and f.get("Precio venta") != "":
@@ -231,7 +240,7 @@ def convertir_antiguas(antiguas: list[dict]) -> list[dict]:
     def op_de(f):
         return {"tipo": f.get("Tipo"), "articulo": str(f.get("Artículo", "")), "fecha": str(f.get("Fecha", "")),
                 "plataforma": str(f.get("Plataforma", "")), "precio": abs(_num(f.get("Neto"))),
-                "contraparte": f.get("Contraparte") or None, "notas": f.get("Notas") or None}
+                "notas": f.get("Notas") or None}
 
     usados = [r for f in antiguas if f.get("Tipo") == "compra" and (r := _ref(f.get("Ref"))) is not None]
     siguiente = max(usados, default=0) + 1
@@ -314,6 +323,7 @@ def guardar(ops: list[dict], texto_original: str):
                 cambios.append(("editada", antes["ID"], _a_lista(antes)))
                 ws.update(range_name=f"A{antes['_fila']}:{ULTIMA_COL}{antes['_fila']}",
                           values=[_a_lista(despues)], value_input_option="RAW")
+                estilo.formato_filas(ws, CABECERA, antes["_fila"], antes["_fila"])
                 despues["_fila"] = antes["_fila"]
             else:  # comprada y vendida en el mismo mensaje
                 nuevas[nuevas.index(antes)] = despues
@@ -366,12 +376,12 @@ def calcular_resumen(filas: list[dict], prefijo: str) -> dict:
             coste = _num(f.get("Precio compra"))
             r["compras"] += coste
             r["n_compras"] += 1
-            r["por_plataforma"][f.get("Plataforma compra") or "Otra"] -= coste
+            r["por_plataforma"][f.get("Plataforma compra") or "Indefinido"] -= coste
         if f.get("Fecha venta") and str(f["Fecha venta"]).startswith(prefijo):
             venta = _num(f.get("Precio venta"))
             r["ventas"] += venta
             r["n_ventas"] += 1
-            r["por_plataforma"][f.get("Plataforma venta") or "Otra"] += venta
+            r["por_plataforma"][f.get("Plataforma venta") or "Indefinido"] += venta
             if f.get("Estado") == VENDIDO:
                 r["articulos_vendidos"] += 1
                 r["beneficio_articulos"] += _num(f.get("Beneficio"))

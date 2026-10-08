@@ -1,6 +1,7 @@
 """Da formato a la pestaña «Artículos»: colores, euros, estados, filtros y columnas técnicas ocultas.
 Se aplica cada vez que arranca el bot (borra y vuelve a poner sus reglas, así no se duplican)."""
 import logging
+import os
 
 log = logging.getLogger("estilo")
 
@@ -32,11 +33,44 @@ ANCHOS = {
     "ID": 80, "Ref": 60, "Estado": 150, "Artículo": 300,
     "Fecha compra": 105, "Plataforma compra": 115, "Precio compra": 115,
     "Fecha venta": 105, "Plataforma venta": 115, "Precio venta": 115,
-    "Beneficio": 115, "Vendedor": 130, "Comprador": 130, "Notas": 240,
+    "Beneficio": 115, "Notas": 240,
     "Registrado": 135, "Actualizado": 135, "Textos": 300,
 }
 CENTRADAS = ["Ref", "Estado", "Fecha compra", "Plataforma compra", "Fecha venta", "Plataforma venta"]
 OCULTAS = ["ID", "Registrado", "Actualizado", "Textos"]
+
+
+def peticiones_numeros(sheet_id: int, cabecera: list[str], r0: int = 1, r1: int | None = None) -> list[dict]:
+    """Formato de euros en precios y beneficio, y Ref como #1, para las filas r0..r1 (índices de la API)."""
+    col = {nombre: i for i, nombre in enumerate(cabecera)}
+    formatos = {
+        "Precio compra": ({"numberFormat": {"type": "NUMBER", "pattern": EUR}}, "userEnteredFormat.numberFormat"),
+        "Precio venta": ({"numberFormat": {"type": "NUMBER", "pattern": EUR}}, "userEnteredFormat.numberFormat"),
+        "Beneficio": ({"numberFormat": {"type": "NUMBER", "pattern": EUR_SIGNO}, "textFormat": {"bold": True}},
+                      "userEnteredFormat(numberFormat,textFormat.bold)"),
+        "Ref": ({"numberFormat": {"type": "NUMBER", "pattern": '"#"0'}, "textFormat": {"bold": True}},
+                "userEnteredFormat(numberFormat,textFormat.bold)"),
+    }
+    req = []
+    for nombre, (fmt, campos) in formatos.items():
+        if nombre not in col:
+            continue
+        rango = {"sheetId": sheet_id, "startRowIndex": r0,
+                 "startColumnIndex": col[nombre], "endColumnIndex": col[nombre] + 1}
+        if r1 is not None:
+            rango["endRowIndex"] = r1
+        req.append({"repeatCell": {"range": rango, "cell": {"userEnteredFormat": fmt}, "fields": campos}})
+    return req
+
+
+def formato_filas(ws, cabecera: list[str], desde: int, hasta: int) -> None:
+    """Pone euros en las filas recién escritas (desde/hasta = números de fila de la hoja, 1 = cabecera)."""
+    if os.getenv("FORMAT_SHEET", "true").lower() in ("0", "false", "no"):
+        return
+    try:
+        ws.spreadsheet.batch_update({"requests": peticiones_numeros(ws.id, cabecera, max(desde - 1, 1), hasta)})
+    except Exception as e:  # noqa: BLE001
+        log.warning("No se pudo poner el formato de euros en las filas %s-%s: %s", desde, hasta, e)
 
 
 def peticiones(sheet_id: int, cabecera: list[str], filas: int, reglas_existentes: int) -> list[dict]:
@@ -100,19 +134,7 @@ def peticiones(sheet_id: int, cabecera: list[str], filas: int, reglas_existentes
                 "properties": {"pixelSize": ancho, "hiddenByUser": nombre in OCULTAS},
                 "fields": "pixelSize,hiddenByUser"}})
 
-    # 6) formatos: euros, beneficio con signo, Ref como #1, columnas centradas, artículo en negrita
-    for nombre in ("Precio compra", "Precio venta"):
-        req.append({"repeatCell": {"range": columna(nombre),
-                                   "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": EUR}}},
-                                   "fields": "userEnteredFormat.numberFormat"}})
-    req.append({"repeatCell": {"range": columna("Beneficio"),
-                               "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": EUR_SIGNO},
-                                                              "textFormat": {"bold": True}}},
-                               "fields": "userEnteredFormat(numberFormat,textFormat.bold)"}})
-    req.append({"repeatCell": {"range": columna("Ref"),
-                               "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": '"#"0'},
-                                                              "textFormat": {"bold": True}}},
-                               "fields": "userEnteredFormat(numberFormat,textFormat.bold)"}})
+    # 6) los euros y la Ref van aparte (peticiones_numeros) para que se apliquen aunque falle otra cosa
     for nombre in CENTRADAS:
         req.append({"repeatCell": {"range": columna(nombre),
                                    "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER"}},
@@ -158,7 +180,14 @@ def aplicar(ws, cabecera: list[str]) -> None:
         for hoja in meta.get("sheets", []):
             if hoja["properties"]["sheetId"] == ws.id:
                 existentes = len(hoja.get("conditionalFormats", []))
-        ws.spreadsheet.batch_update({"requests": peticiones(ws.id, cabecera, ws.row_count, existentes)})
-        log.info("Formato de la hoja aplicado")
     except Exception as e:  # noqa: BLE001
-        log.warning("No se pudo dar formato a la hoja: %s", e)
+        log.warning("No se pudieron leer las reglas de formato: %s", e)
+        existentes = 0
+    # primero los euros (lo más importante), luego el resto del diseño, cada uno por su lado
+    for nombre, reqs in (("euros", peticiones_numeros(ws.id, cabecera)),
+                         ("diseño", peticiones(ws.id, cabecera, ws.row_count, existentes))):
+        try:
+            ws.spreadsheet.batch_update({"requests": reqs})
+            log.info("Formato de la hoja aplicado (%s)", nombre)
+        except Exception as e:  # noqa: BLE001
+            log.warning("No se pudo aplicar el formato (%s): %s", nombre, e)
