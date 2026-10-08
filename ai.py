@@ -30,7 +30,7 @@ SCHEMA = {
                     "additionalProperties": False,
                     "required": [
                         "tipo", "plataforma", "articulo", "precio",
-                        "envio", "comision", "fecha", "contraparte", "notas",
+                        "envio", "comision", "fecha", "contraparte", "notas", "ref",
                     ],
                     "properties": {
                         "tipo": {"type": "string", "enum": ["compra", "venta"]},
@@ -42,6 +42,7 @@ SCHEMA = {
                         "fecha": {"type": "string"},
                         "contraparte": STR_O_NULL,
                         "notas": STR_O_NULL,
+                        "ref": {"type": ["integer", "null"]},
                     },
                 },
             },
@@ -63,9 +64,16 @@ Reglas:
 - fecha: formato AAAA-MM-DD. Interpreta "ayer", "el lunes", etc. respecto a hoy. Si no se dice, hoy.
 - contraparte: nombre/usuario del comprador o vendedor si lo dice; si no, null.
 - notas: cualquier otro detalle útil (estado, talla, lote...); si no, null.
+- ref: SOLO en ventas, el número del artículo comprado que se vende (ver STOCK abajo).
+  Si el usuario dice un número ("la 7", "la número 7", "la referencia 7", "#7"), pon ese número.
+  Si no dice número pero la descripción encaja claramente con UN SOLO artículo del STOCK, pon su número.
+  Si encajan varios, ninguno o tienes dudas, null. En compras, siempre null.
 - Si falta el precio o no se entiende si es compra o venta, no inventes: deja "operaciones" vacío
   y escribe en "aclaracion" una pregunta corta. Si todo está claro, "aclaracion" = null.
-- Si el mensaje no tiene nada que ver con compras/ventas, operaciones vacío y aclaracion explicando qué necesitas."""
+- Si el mensaje no tiene nada que ver con compras/ventas, operaciones vacío y aclaracion explicando qué necesitas.
+
+STOCK (artículos comprados aún sin vender):
+{stock}"""
 
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
@@ -79,7 +87,7 @@ async def transcribir(audio: bytes, nombre: str = "audio.ogg") -> str:
     return r.text.strip()
 
 
-async def extraer(texto: str) -> dict:
+async def extraer(texto: str, stock: str = "") -> dict:
     ahora = datetime.now(TZ)
     r = await client.chat.completions.create(
         model=LLM_MODEL,
@@ -87,7 +95,8 @@ async def extraer(texto: str) -> dict:
         response_format={"type": "json_schema", "json_schema": SCHEMA},
         messages=[
             {"role": "system", "content": PROMPT.format(
-                hoy=ahora.strftime("%Y-%m-%d"), dia_semana=DIAS[ahora.weekday()])},
+                hoy=ahora.strftime("%Y-%m-%d"), dia_semana=DIAS[ahora.weekday()],
+                stock=stock or "(vacío)")},
             {"role": "user", "content": texto},
         ],
     )

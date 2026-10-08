@@ -1,8 +1,11 @@
-"""Bot de Telegram: anota por voz (o texto) compras y ventas de Wallapop y Vinted en Google Sheets."""
+"""Bot de Telegram: anota por voz (o texto) compras y ventas de Wallapop y Vinted en Google Sheets,
+con número de stock por compra y beneficio por artículo."""
 import asyncio
 import html
 import logging
 import os
+import re
+import unicodedata
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -24,18 +27,48 @@ TZ = ZoneInfo(os.getenv("TZ", "Europe/Madrid"))
 PERMITIDOS = {int(x) for x in os.getenv("ALLOWED_USER_IDS", "").replace(" ", "").split(",") if x}
 AUTO_GUARDAR = os.getenv("AUTO_CONFIRM", "false").lower() in ("1", "true", "si", "sí", "yes")
 EMOJI = {"compra": "🛒", "venta": "💰"}
+VACIAS = {"con", "por", "una", "uno", "unos", "unas", "los", "las", "del", "de", "el", "la", "y", "en", "para"}
 
 
 def eur(x: float) -> str:
     return f"{x:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def eur_signo(x: float) -> str:
+    return ("+" if x > 0 else "") + eur(x)
+
+
 def autorizado(update: Update) -> bool:
     return not PERMITIDOS or (update.effective_user and update.effective_user.id in PERMITIDOS)
 
 
-def describir(op: dict) -> str:
-    linea = (f"{EMOJI[op['tipo']]} <b>{op['tipo'].upper()}</b> · {op['plataforma']} · {op['fecha']}\n"
+def _palabras(t: str) -> set[str]:
+    t = unicodedata.normalize("NFKD", t.lower()).encode("ascii", "ignore").decode()
+    return {p for p in re.findall(r"[a-z0-9]+", t) if len(p) >= 3 and p not in VACIAS}
+
+
+def candidatos(articulo: str, items: dict, maximo: int = 8) -> list[dict]:
+    """Artículos en stock ordenados por parecido con la descripción de la venta."""
+    stock = [it for it in items.values() if not it["vendido"]]
+    clave = _palabras(articulo)
+    puntuados = [(len(clave & _palabras(it["articulo"])), it) for it in stock]
+    parecidos = [x for x in puntuados if x[0] > 0]
+    lista = parecidos or puntuados
+    lista.sort(key=lambda x: (-x[0], -x[1]["ref"]))
+    return [it for _, it in lista[:maximo]]
+
+
+def texto_stock(items: dict) -> str:
+    stock = sorted((it for it in items.values() if not it["vendido"]), key=lambda it: it["ref"])
+    return "\n".join(f"#{it['ref']} · {it['articulo']} ({it['plataforma']}, {it['fecha']}, coste {it['coste']} €)"
+                     for it in stock[-150:])
+
+
+def describir(op: dict, items: dict | None = None, ref_compra: int | None = None) -> str:
+    cab = f"{EMOJI[op['tipo']]} <b>{op['tipo'].upper()}</b>"
+    if ref_compra:
+        cab += f" <b>#{ref_compra}</b>"
+    linea = (f"{cab} · {op['plataforma']} · {op['fecha']}\n"
              f"   {html.escape(op['articulo'])} — <b>{eur(op['precio'])}</b>")
     extras = []
     if op.get("envio"):
@@ -49,6 +82,16 @@ def describir(op: dict) -> str:
         linea += f" · {html.escape(op['contraparte'])}"
     if op.get("notas"):
         linea += f"\n   📝 {html.escape(op['notas'])}"
+    if op["tipo"] == "venta" and items is not None:
+        it = items.get(op.get("ref")) if op.get("ref") else None
+        if it:
+            ingresos = it["ingresos"] + sheets.neto(op)
+            linea += (f"\n   ↪️ De la compra <b>#{it['ref']}</b> {html.escape(it['articulo'])} "
+                      f"(coste {eur(it['coste'])})\n   📈 Beneficio: <b>{eur_signo(ingresos - it['coste'])}</b>")
+            if it["vendido"]:
+                linea += " (sumando ventas anteriores de ese lote)"
+        else:
+            linea += "\n   ↪️ Sin compra asociada"
     return linea
 
 
@@ -58,32 +101,75 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     await update.message.reply_html(
         "👋 Mándame un <b>audio</b> (o texto) con tus compras y ventas y las apunto en tu hoja.\n\n"
-        "Ejemplos:\n"
-        "• <i>«He vendido en Vinted unas Nike Air talla 42 por 35 euros, envío 3,50»</i>\n"
-        "• <i>«Ayer compré en Wallapop un iPhone 12 por 180»</i>\n\n"
+        "🛒 Cada <b>compra</b> recibe un número (#1, #2…).\n"
+        "💰 Al <b>vender</b>, di el número (<i>«he vendido la 7 por 230 en Vinted»</i>) "
+        "o descríbela y te pregunto cuál es. Te digo el beneficio de ese artículo.\n\n"
         "Comandos:\n"
-        "/resumen — resumen del mes (o <code>/resumen 2026-09</code>, <code>/resumen 2026</code>, <code>/resumen todo</code>)\n"
+        "/stock — lo que tienes sin vender\n"
+        "/beneficios — beneficio de cada artículo vendido este mes (o <code>/beneficios 2026</code>, <code>/beneficios todo</code>)\n"
+        "/resumen — resumen del mes (o <code>/resumen 2026-09</code>, <code>/resumen todo</code>)\n"
         "/ultimas — últimas 10 operaciones\n"
         "/deshacer — borra lo último que guardaste\n\n"
         f"Tu ID de Telegram: <code>{uid}</code>"
     )
 
 
+def _periodo(context) -> tuple[str, str]:
+    arg = context.args[0] if context.args else datetime.now(TZ).strftime("%Y-%m")
+    prefijo = "" if arg.lower() == "todo" else arg
+    return prefijo, ("todo el histórico" if not prefijo else prefijo)
+
+
 async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not autorizado(update):
         return
-    arg = context.args[0] if context.args else datetime.now(TZ).strftime("%Y-%m")
-    prefijo = "" if arg.lower() == "todo" else arg
+    prefijo, titulo = _periodo(context)
     r = await asyncio.to_thread(sheets.resumen, prefijo)
-    titulo = "todo el histórico" if not prefijo else prefijo
     plataformas = "\n".join(f"   {p}: {eur(v)}" for p, v in sorted(r["por_plataforma"].items())) or "   —"
     await update.message.reply_html(
         f"📊 <b>Resumen {titulo}</b>\n\n"
         f"💰 Ventas: {r['n_ventas']} → {eur(r['ventas'])}\n"
         f"🛒 Compras: {r['n_compras']} → {eur(r['compras'])}\n"
-        f"📈 <b>Beneficio: {eur(r['beneficio'])}</b>\n\n"
+        f"💶 Caja (ventas − compras): {eur_signo(r['beneficio'])}\n\n"
+        f"📈 <b>Beneficio de artículos vendidos: {eur_signo(r['beneficio_articulos'])}</b> "
+        f"({r['articulos_vendidos']} artículos)\n"
+        f"📦 En stock ahora: {r['en_stock']} artículos (costaron {eur(r['valor_stock'])})\n\n"
         f"Neto por plataforma:\n{plataformas}"
     )
+
+
+async def cmd_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not autorizado(update):
+        return
+    items = await asyncio.to_thread(sheets.inventario)
+    stock = sorted((it for it in items.values() if not it["vendido"]), key=lambda it: it["ref"])
+    if not stock:
+        await update.message.reply_text("📦 No tienes nada en stock.")
+        return
+    lineas = [f"<b>#{it['ref']}</b> {html.escape(it['articulo'])} · {eur(it['coste'])} · "
+              f"{it['plataforma']} · {it['fecha']}" for it in stock]
+    total = sum(it["coste"] for it in stock)
+    texto = f"📦 <b>Stock ({len(stock)} artículos, {eur(total)})</b>\n\n" + "\n".join(lineas)
+    for i in range(0, len(texto), 4000):
+        await update.message.reply_html(texto[i:i + 4000])
+
+
+async def cmd_beneficios(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not autorizado(update):
+        return
+    prefijo, titulo = _periodo(context)
+    vendidos = await asyncio.to_thread(sheets.beneficios, prefijo)
+    if not vendidos:
+        await update.message.reply_text(f"No hay artículos vendidos en {titulo}.")
+        return
+    lineas = [f"<b>#{it['ref']}</b> {html.escape(it['articulo'])}\n"
+              f"   {eur(it['coste'])} → {eur(it['ingresos'])} = <b>{eur_signo(it['beneficio'])}</b>"
+              for it in vendidos]
+    total = sum(it["beneficio"] for it in vendidos)
+    texto = (f"📈 <b>Beneficios {titulo}</b>\n\n" + "\n".join(lineas) +
+             f"\n\n<b>Total: {eur_signo(total)}</b> en {len(vendidos)} artículos")
+    for i in range(0, len(texto), 4000):
+        await update.message.reply_html(texto[i:i + 4000])
 
 
 async def cmd_ultimas(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -93,8 +179,11 @@ async def cmd_ultimas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not filas:
         await update.message.reply_text("Aún no hay operaciones.")
         return
-    lineas = [f"{EMOJI.get(f['Tipo'], '•')} {f['Fecha']} · {f['Plataforma']} · "
-              f"{html.escape(str(f['Artículo']))} · {eur(sheets._num(f['Neto']))}" for f in filas]
+    lineas = []
+    for f in filas:
+        ref = sheets._ref(f.get("Ref"))
+        lineas.append(f"{EMOJI.get(f['Tipo'], '•')}{f' #{ref}' if ref else ''} {f['Fecha']} · {f['Plataforma']} · "
+                      f"{html.escape(str(f['Artículo']))} · {eur(sheets._num(f['Neto']))}")
     await update.message.reply_html("🧾 <b>Últimas operaciones</b>\n\n" + "\n".join(lineas))
 
 
@@ -110,33 +199,81 @@ async def cmd_deshacer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"↩️ Borradas {n} operación(es).")
 
 
-# ---------- mensajes ----------
+# ---------- flujo de una operación ----------
+
+async def guardar_y_contar(context, pendiente: dict) -> str:
+    ids, items, ref_por_id = await asyncio.to_thread(sheets.guardar, pendiente["ops"], pendiente["texto"])
+    context.user_data["ultimos_ids"] = ids
+    bloques = []
+    for op, id_ in zip(pendiente["ops"], ids):
+        if op["tipo"] == "compra":
+            bloques.append(describir(op, ref_compra=ref_por_id.get(id_)))
+        else:
+            it = items.get(op.get("ref")) if op.get("ref") else None
+            b = describir(op)
+            if it:
+                b += (f"\n   ↪️ Compra <b>#{it['ref']}</b>: coste {eur(it['coste'])} · "
+                      f"ingresos {eur(it['ingresos'])}\n   📈 <b>Beneficio: {eur_signo(it['beneficio'])}</b>")
+            bloques.append(b)
+    return pendiente["cabecera"] + "✅ <b>Guardado</b>\n\n" + "\n\n".join(bloques) + "\n\n/deshacer si me he equivocado"
+
+
+async def siguiente_paso(context, clave: str, responder):
+    """Pregunta qué compra se vende (si falta) o pide confirmación final."""
+    pendiente = context.user_data["pendientes"][clave]
+    ops, items = pendiente["ops"], pendiente["items"]
+
+    sin_resolver = next((o for o in ops if o["tipo"] == "venta" and not o.get("ref") and not o.get("sin_ref")), None)
+    if sin_resolver:
+        opciones = candidatos(sin_resolver["articulo"], items)
+        if opciones:
+            filas = [[InlineKeyboardButton(f"#{it['ref']} {it['articulo'][:40]} ({it['coste']:g} €)",
+                                           callback_data=f"v:{clave}:{it['ref']}")] for it in opciones]
+            filas.append([InlineKeyboardButton("➖ No viene de ninguna compra apuntada", callback_data=f"v:{clave}:0")])
+            filas.append([InlineKeyboardButton("❌ Cancelar", callback_data=f"no:{clave}")])
+            await responder(
+                pendiente["cabecera"] + f"💰 Venta: <b>{html.escape(sin_resolver['articulo'])}</b> por "
+                f"{eur(sin_resolver['precio'])}\n\n¿De qué compra sale?",
+                InlineKeyboardMarkup(filas))
+            return
+        sin_resolver["sin_ref"] = True
+        return await siguiente_paso(context, clave, responder)
+
+    if AUTO_GUARDAR:
+        context.user_data["pendientes"].pop(clave, None)
+        await responder(await guardar_y_contar(context, pendiente), None)
+        return
+
+    resumen_ops = "\n\n".join(describir(o, items) for o in ops)
+    aviso = f"\n\n⚠️ {html.escape(pendiente['aclaracion'])}" if pendiente.get("aclaracion") else ""
+    botones = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Guardar", callback_data=f"ok:{clave}"),
+        InlineKeyboardButton("❌ Cancelar", callback_data=f"no:{clave}"),
+    ]])
+    await responder(pendiente["cabecera"] + resumen_ops + aviso + "\n\n¿Lo guardo?", botones)
+
 
 async def procesar(update: Update, context: ContextTypes.DEFAULT_TYPE, texto: str, cabecera: str = ""):
-    datos = await ai.extraer(texto)
+    items = await asyncio.to_thread(sheets.inventario)
+    datos = await ai.extraer(texto, texto_stock(items))
     ops = datos.get("operaciones") or []
     if not ops:
         await update.message.reply_html(
             cabecera + "🤔 " + html.escape(datos.get("aclaracion") or "No he encontrado ninguna compra o venta."))
         return
-
-    resumen_ops = "\n\n".join(describir(o) for o in ops)
-    if AUTO_GUARDAR:
-        ids = await asyncio.to_thread(sheets.guardar, ops, texto)
-        context.user_data["ultimos_ids"] = ids
-        await update.message.reply_html(cabecera + "✅ Guardado:\n\n" + resumen_ops + "\n\n/deshacer si me he equivocado")
-        return
+    for op in ops:
+        if op["tipo"] == "compra" or op.get("ref") not in items:
+            op["ref"] = None  # descarta números inventados o de compras que no existen
 
     clave = uuid.uuid4().hex[:10]
-    context.user_data.setdefault("pendientes", {})[clave] = {"ops": ops, "texto": texto}
-    botones = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Guardar", callback_data=f"ok:{clave}"),
-        InlineKeyboardButton("❌ Cancelar", callback_data=f"no:{clave}"),
-    ]])
-    aviso = ""
-    if datos.get("aclaracion"):
-        aviso = "\n\n⚠️ " + html.escape(datos["aclaracion"])
-    await update.message.reply_html(cabecera + resumen_ops + aviso + "\n\n¿Lo guardo?", reply_markup=botones)
+    context.user_data.setdefault("pendientes", {})[clave] = {
+        "ops": ops, "texto": texto, "cabecera": cabecera, "items": items, "aclaracion": datos.get("aclaracion"),
+    }
+
+    async def responder(txt, markup):
+        await update.message.reply_html(txt, reply_markup=markup)
+
+    await siguiente_paso(context, clave, responder)
 
 
 async def on_voz(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -166,21 +303,39 @@ async def on_boton(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not autorizado(update):
         await q.answer()
         return
-    accion, clave = q.data.split(":", 1)
-    pendiente = context.user_data.get("pendientes", {}).pop(clave, None)
+    partes = q.data.split(":")
+    accion, clave = partes[0], partes[1]
+    pendientes = context.user_data.get("pendientes", {})
+    pendiente = pendientes.get(clave)
     if not pendiente:
         await q.answer("Esto ya no está pendiente.")
         await q.edit_message_reply_markup(None)
         return
-    original = q.message.text_html
+
+    async def responder(txt, markup):
+        await q.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=markup)
+
     if accion == "no":
+        pendientes.pop(clave, None)
         await q.answer("Cancelado")
-        await q.edit_message_text(original.rsplit("\n\n", 1)[0] + "\n\n❌ Cancelado", parse_mode=ParseMode.HTML)
+        await q.edit_message_text(pendiente["cabecera"] + "❌ Cancelado", parse_mode=ParseMode.HTML)
         return
-    ids = await asyncio.to_thread(sheets.guardar, pendiente["ops"], pendiente["texto"])
-    context.user_data["ultimos_ids"] = ids
-    await q.answer("Guardado")
-    await q.edit_message_text(original.rsplit("\n\n", 1)[0] + "\n\n✅ Guardado en la hoja", parse_mode=ParseMode.HTML)
+
+    if accion == "v":
+        ref = int(partes[2])
+        op = next(o for o in pendiente["ops"] if o["tipo"] == "venta" and not o.get("ref") and not o.get("sin_ref"))
+        if ref:
+            op["ref"] = ref
+        else:
+            op["sin_ref"] = True
+        await q.answer()
+        await siguiente_paso(context, clave, responder)
+        return
+
+    if accion == "ok":
+        pendientes.pop(clave, None)
+        await q.answer("Guardando…")
+        await responder(await guardar_y_contar(context, pendiente), None)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -195,6 +350,8 @@ def main():
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).build()
     app.add_handler(CommandHandler(["start", "help", "ayuda"], start))
     app.add_handler(CommandHandler("resumen", cmd_resumen))
+    app.add_handler(CommandHandler("stock", cmd_stock))
+    app.add_handler(CommandHandler("beneficios", cmd_beneficios))
     app.add_handler(CommandHandler("ultimas", cmd_ultimas))
     app.add_handler(CommandHandler("deshacer", cmd_deshacer))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voz))

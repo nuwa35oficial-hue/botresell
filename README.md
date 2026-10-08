@@ -7,7 +7,24 @@ Le mandas un audio («he vendido en Vinted unas Nike talla 42 por 35 €, envío
 3. Te enseña lo que ha entendido con botones **✅ Guardar / ❌ Cancelar**.
 4. Lo apunta en una hoja de Google Sheets, con una columna **Neto** (lo que ganas o gastas de verdad).
 
-También acepta mensajes de texto. Comandos: `/resumen` (mes actual, `/resumen 2026-09`, `/resumen 2026` o `/resumen todo`), `/ultimas` y `/deshacer`.
+También acepta mensajes de texto.
+
+## Stock y beneficio por artículo
+
+- Cada **compra** recibe un número: **#1, #2, #3…** El bot te lo dice al guardarla.
+- Al **vender**, di el número: *«He vendido la 7 en Vinted por 230, envío 3,50»*.
+  Si no lo dices, el bot busca en tu stock lo que se parece y te deja elegir con botones.
+- El bot te dice el **beneficio de ese artículo**: lo que te quedó de la venta (sin envío ni comisión) menos lo que te costó.
+- **Lotes:** si compras una Switch con 3 juegos (#7) y vendes cosas por separado, enlaza cada venta a la #7 y el beneficio se va sumando.
+- Las compras que ya tenías apuntadas reciben un número automáticamente.
+
+| Comando | Qué hace |
+|---|---|
+| `/stock` | Lo que tienes sin vender, con su número y lo que te costó |
+| `/beneficios` | Beneficio de cada artículo vendido este mes (`/beneficios 2026-09`, `/beneficios todo`) |
+| `/resumen` | Ventas, compras, beneficio de artículos vendidos y valor del stock |
+| `/ultimas` | Últimas 10 operaciones |
+| `/deshacer` | Borra lo último que guardaste |
 
 ---
 
@@ -78,6 +95,11 @@ export $(grep -v '^#' .env | xargs) && python bot.py
 | Neto | Venta: precio − envío − comisión. Compra: −(precio + envío + comisión) |
 | Contraparte, Notas | Datos extra |
 | Registrado, Texto original | Cuándo se apuntó y la transcripción literal |
+| Ref | Compra: su número. Venta: el número de la compra de la que sale |
+| Estado | Solo en compras: en stock / vendido |
+| Ingresos venta, Beneficio | Solo en compras vendidas: lo que sacaste y lo que ganaste |
+
+Si cambias a mano la Ref de una venta, el bot recalcula los beneficios la próxima vez que guardes algo o uses `/stock`.
 
 Puedes corregir a mano cualquier celda: `/resumen` lee siempre lo que haya en la hoja.
 
